@@ -20,12 +20,14 @@
 //! peer address resolution, and LPM lookup.
 
 pub mod attrs;
+pub mod interner;
 pub mod lookup;
 pub mod model;
 pub mod peers;
 pub mod types;
 
 pub use attrs::{AttrStore, RouteAttributes};
+pub use interner::{AttrInterner, WeakAttrStore};
 pub use lookup::{
     DEFAULT_VIEW_ORDER, LookupFamily, LookupRequest, Match, VpnPrefix, family, lookup,
 };
