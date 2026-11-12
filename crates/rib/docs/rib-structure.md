@@ -11,8 +11,8 @@ lookup and BMP ingestion will be separate, later additions on top of this.
 ## Structure
 
 ```text
-RibStore
-├─ attr_store: AttrStore
+RibStore<I: AttrInterner = WeakAttrStore>
+├─ attr_store: I
 └─ ribs: FxHashMap<IpAddr, Arc<RouterRib>>                     [Arc 1]  one entry per router
     └─ RouterRib
         ├─ peers: PeerTable                                    PeerKey <-> router-local PeerId
@@ -71,9 +71,10 @@ the touched prefix is a shallow clone of a map of `Arc`s. Cloning the trie
 itself costs one refcount bump per prefix, because each prefix's `MultiRoute`
 is behind its own `Arc`; only the prefix actually written is deep-copied.
 Without that last level, the first write to a view would copy every peer's
-paths in it. Superseded versions are reclaimed by plain refcounting when the next publish drops the old snapshot — the cascade stops
-wherever the new snapshot still shares the value. See also the module doc on
-[`src/model.rs`](src/model.rs).
+paths in it. Superseded versions are reclaimed by plain refcounting when the
+next publish drops the old snapshot — the cascade stops wherever the new
+snapshot still shares the value. See also the module doc on
+[`../src/model.rs`](../src/model.rs).
 
 ## Lookups
 
@@ -99,21 +100,20 @@ keyed by policy stage and direction:
 The whole `RouterRib` is published as one unit — every view of every table
 together.
 
-- [`docs/rib_structure.md`](../../docs/rib_structure.md) — hierarchy sketch
-  and copy-on-write walkthrough.
-
 ## Attribute interning
 
-`RibStore<I = AttrStore>` accepts any `AttrInterner`. The default preserves
-the existing strong-reference pools and explicit `gc()` behavior. Select the
-weak-reference implementation explicitly:
+`RibStore<I = WeakAttrStore>` accepts any `AttrInterner`. The default uses
+weak-reference pools:
 
 ```rust
-use netcalyx_rib::{AttrInterner, RibStore, RouteAttributes, WeakAttrStore};
+use netcalyx_rib::{AttrInterner, RibStore, RouteAttributes, StrongAttrStore};
 
-let mut rib = RibStore::<WeakAttrStore>::default();
+let mut rib: RibStore = RibStore::default();
 let attrs = rib.attr_store.intern(RouteAttributes::default());
 ```
+
+Select `RibStore::<StrongAttrStore>::default()` explicitly to retain the original
+strong-reference pools and explicit `gc()` behavior.
 
 Both implementations deduplicate sub-components before whole attribute sets,
 and share one interner across the store's routers and views. Generic callers
