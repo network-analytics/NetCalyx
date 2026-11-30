@@ -1,0 +1,411 @@
+// Copyright (C) 2026-present The NetCalyx Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//    http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+// implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The only place that knows how the YANG-Push schema cache is assembled and
+//! how lookups are sent to it and answered. Tests see a [`Cache`] that takes
+//! lookups and talks NETCONF to devices, and the data that crosses that
+//! boundary (re-exported here); whatever sits behind it can be restructured
+//! by updating this file alone.
+
+use crate::common::*;
+use crate::fake_device::{SshFakeDevice, test_key};
+use netcalyx_netconf_proto::yang_module_cache::YangModuleCache;
+use netcalyx_udp_notif_service::SessionInfo;
+use netcalyx_yang_push::ContentId;
+use netcalyx_yang_push::cache::actor::{
+    CacheActorCacheError, CacheActorHandle, CacheActorHandleError, CacheLookupCommand,
+};
+use netcalyx_yang_push::cache::fetcher::{NetconfYangLibraryFetcher, RetryConfig};
+use netcalyx_yang_push::cache::storage::YangLibraryReference;
+use std::net::IpAddr;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+
+// Data crossing the lookup boundary: the subscription a lookup is keyed by,
+// its parts, and the answer.
+pub use netcalyx_netconf_proto::yang_push::identities::{Encoding, Transport};
+pub use netcalyx_netconf_proto::yang_push::subscription::{UpdateTrigger, YangPushModuleVersion};
+pub use netcalyx_netconf_proto::yang_push::types::CentiSeconds;
+pub use netcalyx_yang_push::cache::actor::CacheResponse;
+pub use netcalyx_yang_push::cache::storage::SubscriptionInfo;
+
+pub type ContentIdResponse = (ContentId, Option<Arc<YangLibraryReference>>);
+
+/// How the cache reaches devices.
+#[derive(Debug, Clone)]
+pub struct CacheConfig {
+    /// NETCONF port of every device.
+    port: u16,
+    /// Seed of the SSH client key; devices accept [`KEY_SEED`].
+    key_seed: u8,
+    /// Bound on connecting to a device.
+    connect_timeout: Duration,
+    /// Extra attempts after a failed fetch.
+    max_retries: u32,
+    /// Bound the cache puts on a device fetch.
+    fetch_timeout: Duration,
+    /// A device session with no traffic for this long is dropped.
+    inactivity_timeout: Duration,
+    /// Shared by every fetch, as in the collector.
+    module_cache: YangModuleCache,
+}
+
+impl CacheConfig {
+    pub fn new(port: u16) -> Self {
+        Self {
+            port,
+            key_seed: KEY_SEED,
+            connect_timeout: FETCH_TIMEOUT,
+            max_retries: 0,
+            fetch_timeout: FETCH_TIMEOUT,
+            // As configured by the collector.
+            inactivity_timeout: Duration::from_secs(60),
+            module_cache: YangModuleCache::new(),
+        }
+    }
+    pub fn key_seed(mut self, seed: u8) -> Self {
+        self.key_seed = seed;
+        self
+    }
+    pub fn connect_timeout(mut self, timeout: Duration) -> Self {
+        self.connect_timeout = timeout;
+        self
+    }
+    pub fn max_retries(mut self, retries: u32) -> Self {
+        self.max_retries = retries;
+        self
+    }
+    pub fn fetch_timeout(mut self, timeout: Duration) -> Self {
+        self.fetch_timeout = timeout;
+        self
+    }
+    pub fn inactivity_timeout(mut self, timeout: Duration) -> Self {
+        self.inactivity_timeout = timeout;
+        self
+    }
+}
+
+/// The schema cache under test.
+pub struct Cache {
+    join: JoinHandle<Result<String, CacheActorCacheError>>,
+    handle: CacheActorHandle,
+    tx: async_channel::Sender<CacheLookupCommand>,
+}
+
+impl Cache {
+    pub fn try_start(
+        config: &CacheConfig,
+        cache_dir: &Path,
+    ) -> Result<Self, CacheActorHandleError> {
+        let fetcher = NetconfYangLibraryFetcher::new(
+            USER.to_string(),
+            Arc::new(test_key(config.key_seed)),
+            russh::client::Config {
+                inactivity_timeout: Some(config.inactivity_timeout),
+                ..Default::default()
+            },
+            config.port,
+            config.connect_timeout,
+            // Backoff is capped at `max_backoff`, keep it short for tests.
+            RetryConfig::new(config.max_retries, Duration::from_millis(20)),
+            config.module_cache.clone(),
+        );
+        let (join, handle) = CacheActorHandle::new(
+            100,
+            either::Right(cache_dir.to_path_buf()),
+            fetcher,
+            config.fetch_timeout,
+            config.module_cache.clone(),
+            either::Left(opentelemetry::global::meter("cache-it")),
+        )?;
+        let tx = handle.request_tx();
+        Ok(Self { join, handle, tx })
+    }
+
+    pub fn start(config: &CacheConfig, cache_dir: &Path) -> Self {
+        Self::try_start(config, cache_dir).expect("start cache")
+    }
+
+    /// Cache with the default [`CacheConfig`] for `server`'s port.
+    pub fn for_server(server: &SshFakeDevice, cache_dir: &Path) -> Self {
+        Self::start(&CacheConfig::new(server.local_addr().port()), cache_dir)
+    }
+
+    async fn send(&self, cmd: CacheLookupCommand) {
+        within(self.tx.send(cmd)).await.expect("cache alive");
+    }
+
+    pub async fn by_info_pending(&self, info: &SubscriptionInfo, session: SessionInfo) -> Pending {
+        let (tx, rx) = async_channel::bounded(1);
+        self.send_by_info(info, session, tx).await;
+        Pending(rx)
+    }
+
+    /// Lookup by info answered on `replies`, which other lookups may share.
+    pub async fn by_info_shared(
+        &self,
+        info: &SubscriptionInfo,
+        session: SessionInfo,
+        replies: &SharedReplies,
+    ) {
+        let tx = replies.tx.clone().expect("replies still open");
+        self.send_by_info(info, session, tx).await;
+    }
+
+    async fn send_by_info(
+        &self,
+        info: &SubscriptionInfo,
+        session: SessionInfo,
+        tx: async_channel::Sender<CacheResponse>,
+    ) {
+        self.send(CacheLookupCommand::LookupBySubscriptionInfo {
+            subscription_info: info.clone(),
+            session,
+            tx,
+        })
+        .await;
+    }
+
+    pub async fn by_info(&self, info: &SubscriptionInfo) -> CacheResponse {
+        self.by_info_pending(info, session(info.peer_ip()))
+            .await
+            .answer()
+            .await
+    }
+
+    pub async fn by_id_pending(&self, id: u32, session: SessionInfo) -> Pending {
+        let (tx, rx) = async_channel::bounded(1);
+        self.send(CacheLookupCommand::LookupBySubscriptionId {
+            subscription_id: id,
+            session,
+            tx,
+        })
+        .await;
+        Pending(rx)
+    }
+
+    pub async fn by_id(&self, peer: IpAddr, id: u32) -> CacheResponse {
+        self.by_id_pending(id, session(peer)).await.answer().await
+    }
+
+    pub async fn by_info_oneshot(&self, info: &SubscriptionInfo) -> PendingOnce {
+        let (tx, rx) = oneshot::channel();
+        self.send(CacheLookupCommand::LookupBySubscriptionInfoOneShot {
+            subscription_info: info.clone(),
+            session: session(info.peer_ip()),
+            tx,
+        })
+        .await;
+        PendingOnce(rx)
+    }
+
+    pub async fn by_id_oneshot(&self, peer: IpAddr, id: u32) -> PendingOnce {
+        let (tx, rx) = oneshot::channel();
+        self.send(CacheLookupCommand::LookupBySubscriptionIdOneShot {
+            subscription_id: id,
+            session: session(peer),
+            tx,
+        })
+        .await;
+        PendingOnce(rx)
+    }
+
+    pub async fn by_content_id(&self, content_id: &str) -> ContentIdResponse {
+        let (tx, rx) = async_channel::bounded(1);
+        self.send(CacheLookupCommand::LookupByContentId {
+            content_id: content_id.to_string(),
+            tx,
+        })
+        .await;
+        recv_once(&rx).await
+    }
+
+    pub async fn by_content_id_oneshot(&self, content_id: &str) -> ContentIdResponse {
+        let (tx, rx) = oneshot::channel();
+        self.send(CacheLookupCommand::LookupByContentIdOneShot {
+            content_id: content_id.to_string(),
+            tx,
+        })
+        .await;
+        within(rx).await.expect("response")
+    }
+
+    /// Shut the cache down and wait until it has stopped.
+    pub async fn shutdown(self) {
+        self.handle.shutdown().await.expect("shutdown command");
+        Self::join_task(self.join).await;
+    }
+
+    /// Drop every handle to the cache (no shutdown command) and wait until it
+    /// has stopped.
+    pub async fn drop_handles(self) {
+        let Self { join, handle, tx } = self;
+        drop((handle, tx));
+        Self::join_task(join).await;
+    }
+
+    async fn join_task(join: JoinHandle<Result<String, CacheActorCacheError>>) {
+        let result = within(join).await.expect("cache task not panicked");
+        assert_eq!(result.unwrap(), "Schema cache shutdown successful");
+    }
+}
+
+/// Receive the single response to a lookup: the cache must answer exactly
+/// once and then let go of the lookup, closing its reply channel.
+async fn recv_once<T: std::fmt::Debug>(rx: &async_channel::Receiver<T>) -> T {
+    let response = within(rx.recv()).await.expect("response");
+    let next = within(rx.recv()).await;
+    assert!(
+        next.is_err(),
+        "expected exactly one response, got {response:?} then {next:?}"
+    );
+    response
+}
+
+/// A lookup in flight.
+pub struct Pending(async_channel::Receiver<CacheResponse>);
+
+impl Pending {
+    /// The answer, which must be the only one.
+    pub async fn answer(&self) -> CacheResponse {
+        recv_once(&self.0).await
+    }
+
+    /// Assert the lookup is still in flight after `wait`: neither answered
+    /// nor dropped by the cache.
+    pub async fn assert_unanswered_for(&self, wait: Duration) {
+        match tokio::time::timeout(wait, self.0.recv()).await {
+            Err(_elapsed) => {}
+            Ok(Ok(response)) => panic!("expected no answer within {wait:?}, got {response:?}"),
+            Ok(Err(_closed)) => {
+                panic!("expected the lookup in flight, but it was dropped without an answer")
+            }
+        }
+    }
+
+    /// Assert the cache dropped the lookup without answering it.
+    pub async fn assert_dropped(&self) {
+        let next = within(self.0.recv()).await;
+        assert!(next.is_err(), "expected no answer, got {next:?}");
+    }
+}
+
+/// A one-shot lookup in flight.
+pub struct PendingOnce(oneshot::Receiver<CacheResponse>);
+
+impl PendingOnce {
+    pub async fn answer(self) -> CacheResponse {
+        within(self.0).await.expect("answer")
+    }
+
+    /// Assert the cache dropped the lookup without answering it.
+    pub async fn assert_dropped(self) {
+        let result = within(self.0).await;
+        assert!(result.is_err(), "expected no answer, got {result:?}");
+    }
+}
+
+/// Answers of several lookups, delivered in one place with room for
+/// `capacity` of them at a time.
+pub struct SharedReplies {
+    tx: Option<async_channel::Sender<CacheResponse>>,
+    rx: async_channel::Receiver<CacheResponse>,
+}
+
+impl SharedReplies {
+    pub fn new(capacity: usize) -> Self {
+        let (tx, rx) = async_channel::bounded(capacity);
+        Self { tx: Some(tx), rx }
+    }
+
+    /// The next answer, in arrival order.
+    pub async fn next(&self) -> CacheResponse {
+        within(self.rx.recv()).await.expect("answer")
+    }
+
+    /// Assert nothing else arrives: every lookup sent here was answered once
+    /// and the cache let go of all of them.
+    pub async fn assert_done(mut self) {
+        drop(self.tx.take());
+        let next = within(self.rx.recv()).await;
+        assert!(
+            next.is_err(),
+            "extra answer, or a lookup still held: {next:?}"
+        );
+    }
+}
+
+/// Assert `response` is a hit and return its cached content-id.
+pub fn hit(response: &CacheResponse) -> String {
+    let lib = response
+        .yang_lib_ref()
+        .unwrap_or_else(|| panic!("expected a cache hit, got {response:?}"));
+    let content_id = response.cached_content_id().expect("cached content id");
+    assert_eq!(lib.content_id(), content_id);
+    content_id.clone()
+}
+
+pub fn assert_miss(response: &CacheResponse) {
+    assert!(response.yang_lib_ref().is_none(), "{response:?}");
+    assert!(response.cached_content_id().is_none(), "{response:?}");
+}
+
+/// Names of the schemas in the library of a hit.
+pub fn schema_names(response: &CacheResponse) -> std::collections::BTreeSet<String> {
+    response
+        .yang_lib_ref()
+        .expect("hit")
+        .load_schemas()
+        .unwrap()
+        .into_keys()
+        .map(String::from)
+        .collect()
+}
+
+// The cache directory's layout, for tests that damage a stored entry. Kept
+// here so tests do not depend on it.
+
+/// Overwrite the stored YANG library of entry `content_id` with garbage.
+pub fn corrupt_stored_library(cache_dir: &Path, content_id: &str) {
+    let path = cache_dir.join(content_id).join("yang-lib.xml");
+    assert!(path.is_file(), "no stored library at {}", path.display());
+    std::fs::write(path, b"garbage").unwrap();
+}
+
+/// Delete the stored schema of `module` from entry `content_id`.
+pub fn remove_stored_schema(cache_dir: &Path, content_id: &str, module: &str) {
+    let modules = cache_dir.join(content_id).join("modules");
+    let mut removed = 0;
+    for entry in std::fs::read_dir(&modules).unwrap() {
+        let path = entry.unwrap().path();
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        if stem == module || stem.starts_with(&format!("{module}@")) {
+            std::fs::remove_file(&path).unwrap();
+            removed += 1;
+        }
+    }
+    assert_eq!(
+        removed,
+        1,
+        "no stored schema for {module} in {}",
+        modules.display()
+    );
+}
