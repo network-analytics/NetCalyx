@@ -75,9 +75,9 @@ fn loc_rib_mut_inserts_into_fresh_table_and_counts_are_consistent() {
     let prefix: Ipv4Net = "10.0.0.0/24".parse().unwrap();
     rib.loc_rib_mut().routes.insert(
         prefix,
-        MultiRoute {
+        Arc::new(MultiRoute {
             paths: [route(100)].into(),
-        },
+        }),
     );
 
     assert_eq!(table.route_count(), 1);
@@ -95,9 +95,9 @@ fn clear_loc_rib_removes_loc_rib_only() {
     let prefix: Ipv4Net = "10.0.0.0/24".parse().unwrap();
     rib.loc_rib_mut().routes.insert(
         prefix,
-        MultiRoute {
+        Arc::new(MultiRoute {
             paths: [route(100)].into(),
-        },
+        }),
     );
 
     table.clear_loc_rib();
@@ -119,7 +119,7 @@ fn multi_route_active_path_prefers_best_over_lowest_id() {
     let multi: MultiRoute = MultiRoute {
         paths: vec![other, best],
     };
-    assert_eq!(multi.active_path().unwrap().path_id, 5);
+    assert_eq!(multi.active_path_of(None).unwrap().path_id, 5);
 }
 
 #[test]
@@ -135,7 +135,7 @@ fn active_path_falls_back_to_lowest_id_when_nothing_is_best_or_primary() {
         ..route(100)
     };
     let multi: MultiRoute = MultiRoute { paths: vec![a, b] };
-    assert_eq!(multi.active_path().unwrap().path_id, 2);
+    assert_eq!(multi.active_path_of(None).unwrap().path_id, 2);
 }
 
 #[test]
@@ -153,7 +153,7 @@ fn active_path_prefers_primary_over_lowest_id_when_nothing_is_best() {
     let multi: MultiRoute = MultiRoute {
         paths: vec![lower_id_non_primary, primary],
     };
-    assert_eq!(multi.active_path().unwrap().path_id, 9);
+    assert_eq!(multi.active_path_of(None).unwrap().path_id, 9);
 }
 
 #[test]
@@ -167,8 +167,8 @@ fn find_by_path_id_returns_the_matching_route() {
         ..route(100)
     };
     let multi: MultiRoute = MultiRoute { paths: vec![a, b] };
-    assert_eq!(multi.find_by_path_id(2).unwrap().path_id, 2);
-    assert!(multi.find_by_path_id(3).is_none());
+    assert_eq!(multi.find_by_path_id(None, 2).unwrap().path_id, 2);
+    assert!(multi.find_by_path_id(None, 3).is_none());
 }
 
 #[test]
@@ -259,16 +259,16 @@ fn router_rib_clone_shares_table_and_view_arcs_until_write_touches_them() {
         let loc_prefix: Ipv4Net = "10.0.0.0/24".parse().unwrap();
         rib.loc_rib_mut().routes.insert(
             loc_prefix,
-            MultiRoute {
+            Arc::new(MultiRoute {
                 paths: [route(100)].into(),
-            },
+            }),
         );
         let adj_prefix: Ipv4Net = "10.0.1.0/24".parse().unwrap();
         rib.adj_rib_view_mut(false, false).routes.insert(
             adj_prefix,
-            MultiRoute {
+            Arc::new(MultiRoute {
                 paths: [route(100)].into(),
-            },
+            }),
         );
     }
 
@@ -311,9 +311,9 @@ fn router_rib_clone_shares_table_and_view_arcs_until_write_touches_them() {
     let new_prefix: Ipv4Net = "10.0.2.0/24".parse().unwrap();
     pub_rib.loc_rib_mut().routes.insert(
         new_prefix,
-        MultiRoute {
+        Arc::new(MultiRoute {
             paths: [route(100)].into(),
-        },
+        }),
     );
 
     // The touched view is now private, and `original` never sees the write.
@@ -338,9 +338,9 @@ fn adj_rib_view_mut_and_view_counts_attribute_each_view_correctly() {
         let prefix: Ipv4Net = format!("10.0.{octet}.0/24").parse().unwrap();
         view.routes.insert(
             prefix,
-            MultiRoute {
+            Arc::new(MultiRoute {
                 paths: [route(100)].into(),
-            },
+            }),
         );
     };
     insert(rib.adj_rib_view_mut(false, false), 1); // adj_rib_in_pre
@@ -366,9 +366,9 @@ fn adj_rib_view_ref_matches_the_populated_view_only() {
     let mut rib = AfiSafiRib::<Routes<Ipv4Net>>::default();
     rib.adj_rib_view_mut(false, true).routes.insert(
         "10.0.0.0/24".parse().unwrap(),
-        MultiRoute {
+        Arc::new(MultiRoute {
             paths: [route(100)].into(),
-        },
+        }),
     );
     assert!(rib.adj_rib_view_ref(false, true).is_some());
     assert!(rib.adj_rib_view_ref(true, true).is_none());
@@ -388,15 +388,15 @@ fn vpn_route_and_prefix_counts_sum_across_route_distinguishers() {
     let vpn = rib.loc_rib_mut();
     vpn.table_mut(rd_a).insert(
         prefix,
-        MultiRoute {
+        Arc::new(MultiRoute {
             paths: [labeled_route()].into(),
-        },
+        }),
     );
     vpn.table_mut(rd_b).insert(
         prefix,
-        MultiRoute {
+        Arc::new(MultiRoute {
             paths: vec![labeled_route(), labeled_route()],
-        },
+        }),
     );
 
     assert_eq!(table.prefix_count(), 2); // one trie node per RD
@@ -412,9 +412,9 @@ fn table_ref_reflects_table_mut_and_is_none_for_an_unpopulated_rd() {
 
     vpn.table_mut(rd).insert(
         "10.0.0.0/24".parse().unwrap(),
-        MultiRoute {
+        Arc::new(MultiRoute {
             paths: [labeled_route()].into(),
-        },
+        }),
     );
     assert_eq!(vpn.table_ref(rd).unwrap().len(), 1);
     assert!(vpn.table_ref(other_rd).is_none());
@@ -429,9 +429,9 @@ fn labeled_unicast_table_counts_paths_and_prefixes() {
     };
     rib.loc_rib_mut().routes.insert(
         "10.0.0.0/24".parse().unwrap(),
-        MultiRoute {
+        Arc::new(MultiRoute {
             paths: vec![labeled_route(), labeled_route()],
-        },
+        }),
     );
     assert_eq!(table.prefix_count(), 1); // one trie node
     assert_eq!(table.route_count(), 2); // two paths
@@ -453,19 +453,21 @@ fn remove_peer_purges_only_that_peers_paths_across_views() {
         };
         let view = rib.adj_rib_view_mut(false, false);
         for (p, id) in [(prefix, peer_a), (prefix, peer_b), (other, peer_a)] {
-            view.routes.entry(p).or_default().upsert(Route {
+            Arc::make_mut(view.routes.entry(p).or_default()).upsert(Route {
                 peer: Some(id),
                 ..route(100)
             });
         }
-        rib.adj_rib_view_mut(true, false)
-            .routes
-            .entry(other)
-            .or_default()
-            .upsert(Route {
-                peer: Some(peer_a),
-                ..route(100)
-            });
+        Arc::make_mut(
+            rib.adj_rib_view_mut(true, false)
+                .routes
+                .entry(other)
+                .or_default(),
+        )
+        .upsert(Route {
+            peer: Some(peer_a),
+            ..route(100)
+        });
     }
     let table_id = rib_router.insert_table(RibContext::Global, table);
     assert_eq!(
@@ -532,4 +534,32 @@ fn insert_table_derives_table_id_from_the_table_value() {
         rib.tables.get(&table_id).unwrap().as_ref(),
         AfiSafiTable::Ipv6Unicast(_)
     ));
+}
+
+#[test]
+fn writing_one_prefix_leaves_other_prefixes_shared_with_the_published_view() {
+    let mut rib = AfiSafiRib::<Routes<Ipv4Net>>::default();
+    let p1: Ipv4Net = "10.0.0.0/24".parse().unwrap();
+    let p2: Ipv4Net = "10.0.1.0/24".parse().unwrap();
+    for p in [p1, p2] {
+        rib.loc_rib_mut().routes.insert(
+            p,
+            Arc::new(MultiRoute {
+                paths: [route(100)].into(),
+            }),
+        );
+    }
+
+    let mut published = rib.clone();
+    Arc::make_mut(published.loc_rib_mut().routes.get_mut(&p1).unwrap()).upsert(Route {
+        path_id: 7,
+        ..route(100)
+    });
+
+    let orig = &rib.loc_rib_ref().unwrap().routes;
+    let publ = &published.loc_rib_ref().unwrap().routes;
+    assert!(!Arc::ptr_eq(orig.get(&p1).unwrap(), publ.get(&p1).unwrap()));
+    assert!(Arc::ptr_eq(orig.get(&p2).unwrap(), publ.get(&p2).unwrap()));
+    assert_eq!(orig.get(&p1).unwrap().paths.len(), 1);
+    assert_eq!(publ.get(&p1).unwrap().paths.len(), 2);
 }

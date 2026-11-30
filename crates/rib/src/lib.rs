@@ -16,8 +16,8 @@
 //! In-memory BGP RIB storage for a BMP collector.
 //!
 //! This crate holds the core data model, attribute interning, per-router
-//! per-AFI-SAFI RIB containers with Arc-per-trie copy-on-write, peer address
-//! resolution.
+//! per-AFI-SAFI RIB containers with `Arc` copy-on-write down to the prefix,
+//! peer address resolution.
 
 pub mod attrs;
 pub mod model;

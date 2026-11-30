@@ -16,11 +16,15 @@
 //! Prefix trie RIB (<https://github.com/tiborschneider/prefix-trie>) with
 //! `Arc` + `make_mut` copy-on-write.
 //!
-//! `Arc` sits at four levels — `Arc<RouterRib>` in the store,
-//! `Arc<AfiSafiTable>` per table, `Arc<T>` per RIB view, and `Arc<PrefixMap>`
-//! per RD for VPN tables — so a write after a publish clones only the path down
-//! to the one trie it touches. Every level above that trie is a shallow clone
-//! of a map of `Arc`s; only the final `PrefixMap` is deep-copied.
+//! `Arc` sits at five levels — `Arc<RouterRib>` in the store,
+//! `Arc<AfiSafiTable>` per table, `Arc<T>` per RIB view, `Arc<PrefixMap>` per
+//! RD for VPN tables, and `Arc<MultiRoute>` per prefix — so a write after a
+//! publish clones only the path down to the one trie it touches. Every level
+//! above that trie is a shallow clone of a map of `Arc`s; only the final
+//! `PrefixMap` is copied, and that copy is one refcount bump per prefix because
+//! each prefix's `MultiRoute` sits behind its own `Arc` (a fifth level). Only
+//! the prefixes actually written are deep-copied, not every peer's paths in the
+//! view.
 //!
 //! A "RIB view" is one of the five perspectives on a table's routes: `loc-rib`
 //! (the local decision process's output: the best path, and optionally
@@ -149,9 +153,9 @@ pub struct RibStore {
 
 /// Per-router RIB.
 ///
-/// `Arc` sits on each table and each RIB view, not just on `RouterRib`: a write
-/// after a publish then clones only the one trie it touches, instead of every
-/// trie the router owns.
+/// `Arc` sits on each table, each RIB view and each prefix, not just on
+/// `RouterRib`: a write after a publish then copies only the one prefix it
+/// touches, instead of every trie the router owns.
 #[derive(Default, Clone)]
 pub struct RouterRib {
     /// Resolves a neighbor address to its peer(s), scoped by RIB context (RD).
@@ -407,9 +411,14 @@ impl<E> MultiRoute<E> {
         self.paths.iter().any(|r| r.peer == peer)
     }
 
-    /// BEST > PRIMARY > lowest path-id, among paths tagged `peer`.
+    /// BEST > PRIMARY > lowest path-id, among paths from `peer`; `None` means
+    /// any peer (e.g. a loc-rib view, whose paths carry no peer tag).
     pub fn active_path_of(&self, peer: Option<PeerId>) -> Option<&Route<E>> {
-        let mine = || self.paths.iter().filter(move |r| r.peer == peer);
+        let mine = || {
+            self.paths
+                .iter()
+                .filter(move |r| peer.is_none() || r.peer == peer)
+        };
         mine()
             .find(|r| r.path_marking.path_status().contains(PathStatus::BEST))
             .or_else(|| mine().find(|r| r.path_marking.path_status().contains(PathStatus::PRIMARY)))
@@ -418,59 +427,44 @@ impl<E> MultiRoute<E> {
 }
 
 impl<E: Clone> MultiRoute<E> {
-    /// Returns the "active" path for correlation, across all peers.
-    /// Priority:
-    /// 1. Path marked as BEST
-    /// 2. Any path marked as PRIMARY (useful for ECMP)
-    /// 3. Fallback to lowest Path-ID
-    pub fn active_path(&self) -> Option<&Route<E>> {
-        self.find_by_status(PathStatus::BEST)
-            .or_else(|| self.find_by_status(PathStatus::PRIMARY))
-            .or_else(|| self.lowest_id_path())
-    }
-
     /// All traffic-carrying paths (ECMP).
+    ///
+    /// Not peer-scoped: on an adj-rib view this mixes every peer's paths.
     pub fn forwarding_paths(&self) -> impl Iterator<Item = &Route<E>> {
-        self.filter_by_status(netcalyx_bmp_pkt::v4::PathStatus::PRIMARY)
+        self.filter_by_status(PathStatus::PRIMARY)
     }
 
-    /// Access a specific path by its BGP Path-ID
-    pub fn find_by_path_id(&self, path_id: u32) -> Option<&Route<E>> {
-        self.paths.iter().find(|r| r.path_id == path_id)
+    /// Access a specific path by Path-ID. Path-IDs are only unique per peer
+    /// (without ADD-PATH they are all 0), so on an adj-rib view pass
+    /// `Some(peer)`; `None` matches any peer and returns the first hit.
+    pub fn find_by_path_id(&self, peer: Option<PeerId>, path_id: u32) -> Option<&Route<E>> {
+        self.paths
+            .iter()
+            .find(|r| (peer.is_none() || r.peer == peer) && r.path_id == path_id)
     }
 
     /// Returns the first path matching a specific status flag (e.g.,
     /// `PathStatus::BACKUP`). Use carefully if multiple paths might share
-    /// the same status (like ECMP).
-    pub fn find_by_status(&self, status: netcalyx_bmp_pkt::v4::PathStatus) -> Option<&Route<E>> {
+    /// the same status (like ECMP), or come from different peers on an
+    /// adj-rib view.
+    pub fn find_by_status(&self, status: PathStatus) -> Option<&Route<E>> {
         self.paths
             .iter()
             .find(|r| r.path_marking.path_status().contains(status))
     }
 
     /// Returns an iterator over all paths matching a specific status bitmask
-    pub fn filter_by_status(
-        &self,
-        status: netcalyx_bmp_pkt::v4::PathStatus,
-    ) -> impl Iterator<Item = &Route<E>> {
+    pub fn filter_by_status(&self, status: PathStatus) -> impl Iterator<Item = &Route<E>> {
         self.paths
             .iter()
             .filter(move |r| r.path_marking.path_status().contains(status))
     }
 
-    /// Returns the route with the lowest numerical path-id (RFC 7911).
-    /// Used as a deterministic fallback when best-path metadata is missing.
-    pub fn lowest_id_path(&self) -> Option<&Route<E>> {
-        self.paths.iter().min_by_key(|r| r.path_id)
-    }
-
     /// Check if any path for this prefix is marked as Invalid
     pub fn has_invalid_path(&self) -> bool {
-        self.paths.iter().any(|r| {
-            r.path_marking
-                .path_status()
-                .contains(netcalyx_bmp_pkt::v4::PathStatus::INVALID)
-        })
+        self.paths
+            .iter()
+            .any(|r| r.path_marking.path_status().contains(PathStatus::INVALID))
     }
 }
 
@@ -509,7 +503,7 @@ pub struct Route<E = ()> {
 /// Routing table: one trie shared by every peer of a view.
 #[derive(Debug, Clone)]
 pub struct Routes<P: Prefix, E = ()> {
-    pub routes: PrefixMap<P, MultiRoute<E>>,
+    pub routes: PrefixMap<P, Arc<MultiRoute<E>>>,
 }
 
 pub type LabeledRoutes<P> = Routes<P, LabeledRouteExtra>;
@@ -522,7 +516,7 @@ impl<P: Prefix, E> Default for Routes<P, E> {
     }
 }
 
-pub type VpnTrie<P> = PrefixMap<P, MultiRoute<LabeledRouteExtra>>;
+pub type VpnTrie<P> = PrefixMap<P, Arc<MultiRoute<LabeledRouteExtra>>>;
 
 /// One trie per route distinguisher, each behind its own `Arc` so a write to
 /// one VRF does not clone the rest.
@@ -558,20 +552,29 @@ impl<P: Prefix + Clone> VpnRoutes<P> {
     }
 }
 
-fn trie_has_peer<P: Prefix, E>(t: &PrefixMap<P, MultiRoute<E>>, peer: PeerId) -> bool {
+fn trie_has_peer<P: Prefix, E>(t: &PrefixMap<P, Arc<MultiRoute<E>>>, peer: PeerId) -> bool {
     t.iter().any(|(_, m)| m.has_peer(peer))
 }
 
-fn trie_remove_peer<P: Prefix, E>(t: &mut PrefixMap<P, MultiRoute<E>>, peer: PeerId) -> usize {
+fn trie_remove_peer<P: Prefix, E: Clone>(
+    t: &mut PrefixMap<P, Arc<MultiRoute<E>>>,
+    peer: PeerId,
+) -> usize {
     let mut removed = 0;
     for (_, m) in t.iter_mut() {
-        removed += m.remove_all(Some(peer));
+        // Only prefixes that hold the peer are copied; the rest stay shared.
+        if m.has_peer(peer) {
+            removed += Arc::make_mut(m).remove_all(Some(peer));
+        }
     }
     t.retain(|_, m| !m.paths.is_empty());
     removed
 }
 
-fn trie_collect_peers<P: Prefix, E>(t: &PrefixMap<P, MultiRoute<E>>, out: &mut BTreeSet<PeerId>) {
+fn trie_collect_peers<P: Prefix, E>(
+    t: &PrefixMap<P, Arc<MultiRoute<E>>>,
+    out: &mut BTreeSet<PeerId>,
+) {
     for (_, m) in t {
         out.extend(m.paths.iter().filter_map(|r| r.peer));
     }
