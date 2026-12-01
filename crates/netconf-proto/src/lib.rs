@@ -49,6 +49,7 @@ pub(crate) const YANG_LIBRARY_AUGMENTED_BY_NS_STR: &str =
     "urn:ietf:params:xml:ns:yang:ietf-yang-library-augmentedby";
 pub(crate) const YANG_LIBRARY_AUGMENTED_BY_NS: Namespace<'static> =
     Namespace(YANG_LIBRARY_AUGMENTED_BY_NS_STR.as_bytes());
+pub(crate) const YANG_LIBRARY_AUGMENTED_BY_MODULE: &str = "ietf-yang-library-augmentedby";
 pub(crate) const YANG_DATASTORES_NS_STR: &str = "urn:ietf:params:xml:ns:yang:ietf-datastores";
 
 #[cfg(test)]

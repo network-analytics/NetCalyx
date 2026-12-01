@@ -1230,6 +1230,12 @@ impl Module {
     pub const fn locations(&self) -> &[Box<str>] {
         &self.location
     }
+
+    /// Returns this module with any augmented-by entries cleared.
+    pub(crate) fn without_augmented_by(mut self) -> Self {
+        self.augmented_by = Box::new([]);
+        self
+    }
 }
 
 impl<'a> XmlDeserialize<'a, Module> for Module {
