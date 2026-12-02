@@ -75,4 +75,7 @@ USER netcalyx
 # The only directory the netcalyx user can write to. Point cache_location
 # here or mount a volume for it; the collector does not create it.
 WORKDIR /var/lib/netcalyx
+# The collector only handles SIGINT for graceful shutdown,
+# docker sends SIGTERM by default.
+STOPSIGNAL SIGINT
 ENTRYPOINT ["netcalyx-collector"]
