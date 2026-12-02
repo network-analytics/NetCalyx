@@ -92,7 +92,7 @@ indexmap = { version = "2.14" }
 apache-avro = { version = "0.21" }
 # TODO: clean-up and consolidate towards schema-registry-client
 schema_registry_converter = { version = "4.9", default-features = false }
-rdkafka = { version = "0.39", default-features = false }
+rdkafka = { version = "0.40", default-features = false }
 tracing-test = { version = "0.2" }
 syn = { version = "3.0", default-features = false }
 quote = { version = "1.0" }
