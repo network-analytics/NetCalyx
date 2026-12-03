@@ -14,6 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::YANG_LIBRARY_AUGMENTED_BY_MODULE;
 use crate::capabilities::{Capability, NetconfVersion};
 use crate::codec::{SshCodec, SshCodecError};
 use crate::protocol::{
@@ -685,6 +686,9 @@ impl<T: AsyncRead + AsyncWrite + Unpin> NetConfSshClient<T> {
     /// then connect to the Device via NETCONF to load all the dependencies,
     /// including the imports/include and  modules that deviate or augment any
     /// of the modules in the dependency graph.
+    ///
+    /// The returned library omits `augmented-by` entries and the
+    /// `ietf-yang-library-augmentedby` module.
     pub async fn load_from_modules(
         &mut self,
         seed: &[&str],
@@ -804,6 +808,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin> NetConfSshClient<T> {
 
             // Add augmentations
             for augmentation_name in module.augmented_by() {
+                // `YANG_LIBRARY_AUGMENTED_BY_MODULE` describes yang-library
+                // data,  not needed to validate instance data
+                if augmentation_name.as_ref() == YANG_LIBRARY_AUGMENTED_BY_MODULE {
+                    continue;
+                }
                 if let Some(augmented_by) = yang_lib.find_module(augmentation_name)
                     && !visited.contains(augmented_by.name())
                 {
@@ -812,8 +821,16 @@ impl<T: AsyncRead + AsyncWrite + Unpin> NetConfSshClient<T> {
             }
             match module {
                 ModuleType::Full(module) => {
+                    // augmented-by is only used above to discover modules,
+                    // but is not needed for libyang context loading:
+                    // dropping it keeps the library loadable regardless of
+                    // libyang's built-in augmentedby revision.
                     builder
-                        .add_module(module, Box::from(schema.as_ref()), checker)
+                        .add_module(
+                            module.without_augmented_by(),
+                            Box::from(schema.as_ref()),
+                            checker,
+                        )
                         .map_err(NetConfSshClientError::DependencyError)?;
                 }
                 ModuleType::FullSubmodule(module_name, submodule) => {
