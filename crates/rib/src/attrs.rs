@@ -17,7 +17,7 @@
 //!
 //! Usage:
 //! ```ignore
-//! let mut store = AttrStore::new();
+//! let mut store = StrongAttrStore::new();
 //! let shared = store.intern(attrs);        // Arc<RouteAttributes>
 //! rib.insert(prefix, Route { attrs: Arc::clone(&shared), .. });
 //! rib.remove(&prefix);                     // refcount drops
@@ -99,25 +99,105 @@ pub struct AsPathSegment {
     pub as_numbers: Box<[u32]>,
 }
 
+pub(crate) trait SlicePool<T> {
+    fn intern_slice(&mut self, slice: &[T]) -> Arc<[T]>;
+    fn gc(&mut self);
+    #[cfg(test)]
+    fn pool_len(&self) -> usize;
+}
+
+#[derive(Default)]
+pub(crate) struct AttrSubPools<A, C, S> {
+    as_path: A,
+    cluster_list: C,
+    communities: S,
+    ext_communities: S,
+    ext_communities_ipv6: S,
+    large_communities: S,
+}
+
+impl<A, C, S> AttrSubPools<A, C, S>
+where
+    A: SlicePool<AsPathSegment>,
+    C: SlicePool<Ipv4Addr>,
+    S: SlicePool<Box<str>>,
+{
+    pub(crate) fn intern(&mut self, attrs: &mut RouteAttributes) {
+        attrs.as_path = attrs
+            .as_path
+            .as_deref()
+            .filter(|p| !p.is_empty())
+            .map(|p| self.as_path.intern_slice(p));
+        attrs.as4_path = attrs
+            .as4_path
+            .as_deref()
+            .filter(|p| !p.is_empty())
+            .map(|p| self.as_path.intern_slice(p));
+        attrs.cluster_list = attrs
+            .cluster_list
+            .as_deref()
+            .filter(|c| !c.is_empty())
+            .map(|c| self.cluster_list.intern_slice(c));
+        attrs.communities = attrs
+            .communities
+            .as_deref()
+            .filter(|c| !c.is_empty())
+            .map(|c| self.communities.intern_slice(c));
+        attrs.ext_communities = attrs
+            .ext_communities
+            .as_deref()
+            .filter(|c| !c.is_empty())
+            .map(|c| self.ext_communities.intern_slice(c));
+        attrs.ext_communities_ipv6 = attrs
+            .ext_communities_ipv6
+            .as_deref()
+            .filter(|c| !c.is_empty())
+            .map(|c| self.ext_communities_ipv6.intern_slice(c));
+        attrs.large_communities = attrs
+            .large_communities
+            .as_deref()
+            .filter(|c| !c.is_empty())
+            .map(|c| self.large_communities.intern_slice(c));
+    }
+
+    pub(crate) fn gc(&mut self) {
+        self.as_path.gc();
+        self.cluster_list.gc();
+        self.communities.gc();
+        self.ext_communities.gc();
+        self.ext_communities_ipv6.gc();
+        self.large_communities.gc();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pool_lens(&self) -> [usize; 6] {
+        [
+            self.as_path.pool_len(),
+            self.cluster_list.pool_len(),
+            self.communities.pool_len(),
+            self.ext_communities.pool_len(),
+            self.ext_communities_ipv6.pool_len(),
+            self.large_communities.pool_len(),
+        ]
+    }
+}
+
 /// Attribute store with interning for common sub-components (AS paths,
 /// communities, etc.) and whole-attribute sets.
 #[derive(Default)]
-pub struct AttrStore {
-    // as_path and as4_path share one pool: same element type, segments are
-    // often identical
-    as_path: SliceInterner<AsPathSegment>,
-    cluster_list: SliceInterner<Ipv4Addr>,
-    communities: SliceInterner<Box<str>>,
-    ext_communities: SliceInterner<Box<str>>,
-    ext_communities_ipv6: SliceInterner<Box<str>>,
-    large_communities: SliceInterner<Box<str>>,
+pub struct StrongAttrStore {
+    sub_pools: AttrSubPools<
+        SliceInterner<AsPathSegment>,
+        SliceInterner<Ipv4Addr>,
+        SliceInterner<Box<str>>,
+    >,
 
     /// Whole-attribute pool. Sub-components are interned first so equal attrs
     /// deduplicate here too.
     attrs: FxHashSet<Arc<RouteAttributes>>,
 }
 
-impl AttrStore {
+impl StrongAttrStore {
     pub fn new() -> Self {
         Self::default()
     }
@@ -125,41 +205,7 @@ impl AttrStore {
     /// Intern `attrs`, deduplicating sub-components and the whole struct.
     /// Empty optional slices are normalized to `None` before interning.
     pub fn intern(&mut self, mut attrs: RouteAttributes) -> Arc<RouteAttributes> {
-        attrs.as_path = attrs
-            .as_path
-            .as_deref()
-            .filter(|p| !p.is_empty())
-            .map(|p| self.as_path.intern(p));
-        attrs.as4_path = attrs
-            .as4_path
-            .as_deref()
-            .filter(|p| !p.is_empty())
-            .map(|p| self.as_path.intern(p));
-        attrs.cluster_list = attrs
-            .cluster_list
-            .as_deref()
-            .filter(|c| !c.is_empty())
-            .map(|c| self.cluster_list.intern(c));
-        attrs.communities = attrs
-            .communities
-            .as_deref()
-            .filter(|c| !c.is_empty())
-            .map(|c| self.communities.intern(c));
-        attrs.ext_communities = attrs
-            .ext_communities
-            .as_deref()
-            .filter(|e| !e.is_empty())
-            .map(|e| self.ext_communities.intern(e));
-        attrs.ext_communities_ipv6 = attrs
-            .ext_communities_ipv6
-            .as_deref()
-            .filter(|e| !e.is_empty())
-            .map(|e| self.ext_communities_ipv6.intern(e));
-        attrs.large_communities = attrs
-            .large_communities
-            .as_deref()
-            .filter(|l| !l.is_empty())
-            .map(|l| self.large_communities.intern(l));
+        self.sub_pools.intern(&mut attrs);
 
         if let Some(existing) = self.attrs.get(&attrs) {
             return Arc::clone(existing);
@@ -174,12 +220,7 @@ impl AttrStore {
     /// fall before the sub-pools are scanned.
     pub fn gc(&mut self) {
         self.attrs.retain(|a| Arc::strong_count(a) > 1);
-        self.as_path.gc();
-        self.cluster_list.gc();
-        self.communities.gc();
-        self.ext_communities.gc();
-        self.ext_communities_ipv6.gc();
-        self.large_communities.gc();
+        self.sub_pools.gc();
     }
 
     /// Number of distinct interned attribute sets currently held.
@@ -189,7 +230,7 @@ impl AttrStore {
 
     #[cfg(test)]
     fn as_path_pool_len(&self) -> usize {
-        self.as_path.pool_len()
+        self.sub_pools.as_path.pool_len()
     }
 }
 
@@ -197,6 +238,21 @@ impl AttrStore {
 /// allocation. Eviction is explicit via `gc()`.
 pub struct SliceInterner<T> {
     pool: FxHashSet<Arc<[T]>>,
+}
+
+impl<T: Hash + Eq + Clone> SlicePool<T> for SliceInterner<T> {
+    fn intern_slice(&mut self, slice: &[T]) -> Arc<[T]> {
+        self.intern(slice)
+    }
+
+    fn gc(&mut self) {
+        SliceInterner::gc(self);
+    }
+
+    #[cfg(test)]
+    fn pool_len(&self) -> usize {
+        SliceInterner::pool_len(self)
+    }
 }
 
 impl<T: Hash + Eq + Clone> Default for SliceInterner<T> {
@@ -234,7 +290,7 @@ mod tests {
 
     #[test]
     fn intern_deduplicates_equal_attrs() {
-        let mut store = AttrStore::new();
+        let mut store = StrongAttrStore::new();
         let a = store.intern(RouteAttributes {
             local_pref: Some(100),
             ..Default::default()
@@ -250,7 +306,7 @@ mod tests {
     #[test]
     fn intern_normalizes_empty_optional_slices() {
         for empty_first in [false, true] {
-            let mut store = AttrStore::new();
+            let mut store = StrongAttrStore::new();
             let empty = RouteAttributes {
                 as_path: Some(Arc::new([])),
                 as4_path: Some(Arc::new([])),
@@ -279,18 +335,13 @@ mod tests {
             assert!(a.cluster_list.is_none());
             assert!(Arc::ptr_eq(&a, &b));
             assert_eq!(store.unique_attrs(), 1);
-            assert_eq!(store.as_path.pool_len(), 0);
-            assert_eq!(store.cluster_list.pool_len(), 0);
-            assert_eq!(store.communities.pool_len(), 0);
-            assert_eq!(store.ext_communities.pool_len(), 0);
-            assert_eq!(store.ext_communities_ipv6.pool_len(), 0);
-            assert_eq!(store.large_communities.pool_len(), 0);
+            assert_eq!(store.sub_pools.pool_lens(), [0; 6]);
         }
     }
 
     #[test]
     fn intern_preserves_and_deduplicates_nonempty_optional_slices() {
-        let mut store = AttrStore::new();
+        let mut store = StrongAttrStore::new();
         let attrs = RouteAttributes {
             as_path: Some(Arc::from([AsPathSegment {
                 segment_type: AsPathSegmentType::AsSequence,
@@ -339,7 +390,7 @@ mod tests {
 
     #[test]
     fn intern_keeps_distinct_attrs_separate() {
-        let mut store = AttrStore::new();
+        let mut store = StrongAttrStore::new();
         let a = store.intern(RouteAttributes {
             local_pref: Some(100),
             ..Default::default()
@@ -354,7 +405,7 @@ mod tests {
 
     #[test]
     fn gc_evicts_only_unreferenced_entries() {
-        let mut store = AttrStore::new();
+        let mut store = StrongAttrStore::new();
         let kept = store.intern(RouteAttributes {
             local_pref: Some(1),
             ..Default::default()
@@ -372,7 +423,7 @@ mod tests {
 
     #[test]
     fn intern_dedupes_as_path_and_shares_pool_with_as4_path() {
-        let mut store = AttrStore::new();
+        let mut store = StrongAttrStore::new();
         let as_path: Arc<[AsPathSegment]> = Arc::from(vec![AsPathSegment {
             segment_type: AsPathSegmentType::AsSequence,
             as_numbers: Box::new([65000, 65001]),
@@ -402,7 +453,7 @@ mod tests {
 
     #[test]
     fn intern_dedupes_cluster_list_and_communities_across_attrs() {
-        let mut store = AttrStore::new();
+        let mut store = StrongAttrStore::new();
         let cluster_list: Arc<[Ipv4Addr]> = Arc::from(vec![Ipv4Addr::new(1, 1, 1, 1)]);
         let communities: Arc<[Box<str>]> = Arc::from(vec![Box::from("65000:100")]);
 
@@ -431,8 +482,88 @@ mod tests {
     }
 
     #[test]
+    fn interner_wires_every_slice_field_to_its_pool() {
+        fn assert_slice_fields_are_interned(interner: &mut impl crate::interner::AttrInterner) {
+            let as_path: Arc<[AsPathSegment]> = Arc::from(vec![AsPathSegment {
+                segment_type: AsPathSegmentType::AsSequence,
+                as_numbers: Box::new([65000]),
+            }]);
+            let cluster_list: Arc<[Ipv4Addr]> = Arc::from(vec![Ipv4Addr::new(1, 1, 1, 1)]);
+            let communities: Arc<[Box<str>]> = Arc::from(vec![Box::from("65000:1")]);
+            let ext_communities: Arc<[Box<str>]> = Arc::from(vec![Box::from("65000:2")]);
+            let ext_communities_ipv6: Arc<[Box<str>]> = Arc::from(vec![Box::from("65000:3")]);
+            let large_communities: Arc<[Box<str>]> = Arc::from(vec![Box::from("65000:4")]);
+
+            let attrs = RouteAttributes {
+                as_path: Some(Arc::clone(&as_path)),
+                as4_path: Some(Arc::clone(&as_path)),
+                cluster_list: Some(Arc::clone(&cluster_list)),
+                communities: Some(Arc::clone(&communities)),
+                ext_communities: Some(Arc::clone(&ext_communities)),
+                ext_communities_ipv6: Some(Arc::clone(&ext_communities_ipv6)),
+                large_communities: Some(Arc::clone(&large_communities)),
+                ..Default::default()
+            };
+            let a = interner.intern(attrs.clone());
+            let b = interner.intern(RouteAttributes {
+                local_pref: Some(100),
+                ..attrs
+            });
+
+            assert!(!Arc::ptr_eq(&a, &b));
+            assert!(Arc::ptr_eq(
+                a.as_path.as_ref().unwrap(),
+                b.as_path.as_ref().unwrap()
+            ));
+            assert!(Arc::ptr_eq(
+                a.as4_path.as_ref().unwrap(),
+                b.as4_path.as_ref().unwrap()
+            ));
+            assert!(Arc::ptr_eq(
+                a.as_path.as_ref().unwrap(),
+                a.as4_path.as_ref().unwrap()
+            ));
+            assert!(Arc::ptr_eq(
+                a.cluster_list.as_ref().unwrap(),
+                b.cluster_list.as_ref().unwrap()
+            ));
+            assert!(Arc::ptr_eq(
+                a.communities.as_ref().unwrap(),
+                b.communities.as_ref().unwrap()
+            ));
+            assert!(Arc::ptr_eq(
+                a.ext_communities.as_ref().unwrap(),
+                b.ext_communities.as_ref().unwrap()
+            ));
+            assert!(Arc::ptr_eq(
+                a.ext_communities_ipv6.as_ref().unwrap(),
+                b.ext_communities_ipv6.as_ref().unwrap()
+            ));
+            assert!(Arc::ptr_eq(
+                a.large_communities.as_ref().unwrap(),
+                b.large_communities.as_ref().unwrap()
+            ));
+
+            let community_fields = [
+                a.communities.as_ref().unwrap(),
+                a.ext_communities.as_ref().unwrap(),
+                a.ext_communities_ipv6.as_ref().unwrap(),
+                a.large_communities.as_ref().unwrap(),
+            ];
+            for i in 0..community_fields.len() {
+                for j in i + 1..community_fields.len() {
+                    assert!(!Arc::ptr_eq(community_fields[i], community_fields[j]));
+                }
+            }
+        }
+
+        assert_slice_fields_are_interned(&mut StrongAttrStore::new());
+        assert_slice_fields_are_interned(&mut crate::interner::WeakAttrStore::default());
+    }
+
+    #[test]
     fn gc_evicts_sub_pools_only_after_the_whole_attrs_arc_is_dropped() {
-        let mut store = AttrStore::new();
+        let mut store = StrongAttrStore::new();
         let as_path: Arc<[AsPathSegment]> = Arc::from(vec![AsPathSegment {
             segment_type: AsPathSegmentType::AsSequence,
             as_numbers: Box::new([65000]),

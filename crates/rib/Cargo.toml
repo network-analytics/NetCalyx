@@ -6,7 +6,7 @@ version = "0.3.0"
 edition = "2024"
 authors = ["NetCalyx Authors"]
 license = "Apache-2.0"
-readme = "README.md"
+readme = "docs/rib-structure.md"
 repository = "https://github.com/network-analytics/NetCalyx"
 description = """
 In-memory BGP RIB storage: core data model, attribute interning and LPM lookup for BMP-derived routing tables.
@@ -22,3 +22,4 @@ rustc-hash = { workspace = true }
 smallvec = { workspace = true, features = ["const_generics"] }
 ipnet = { workspace = true }
 prefix-trie = { workspace = true }
+hashbrown = "0.16"
