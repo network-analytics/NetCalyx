@@ -40,3 +40,4 @@ rand = { workspace = true }
 tracing-test = { workspace = true }
 tempfile = { workspace = true }
 bytes = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "sync", "net", "io-util"] }
