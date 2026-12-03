@@ -5,8 +5,9 @@ per-router, per-AFI-SAFI containers (`loc-rib` plus the four adj-ribs) with
 `Arc` copy-on-write down to the prefix, so a write after a snapshot publish
 only copies the one prefix it touches.
 
-Supported so far: the data model (`types`, `attrs`, `model`, `peers`). LPM
-lookup and BMP ingestion will be separate, later additions on top of this.
+Supported so far: the data model (`types`, `attrs`, `model`, `peers`) and LPM
+lookup (`lookup`). BMP ingestion will be a separate, later addition on top of
+this.
 
 ## Structure
 
@@ -77,11 +78,15 @@ wherever the new snapshot still shares the value. See also the module doc on
 
 ## Lookups
 
-There is no LPM API yet. Callers reach a trie via `RibStore::ribs` →
-`RouterRib::tables` → `AfiSafiRib::view` (or `loc_rib_ref` /
-`adj_rib_view_ref`), query the `PrefixMap`, then pick a path on the returned
-`MultiRoute`. `RouterRib::resolve_peer` maps a neighbor address to its
-`PeerId`s.
+`lookup::lookup` resolves one address against a `RouterRib` for a list of
+`LookupTarget`s (`(context, afi-safi[, rd])`), tried in order. Within a target,
+views are consulted in `DEFAULT_VIEW_ORDER` (`loc-rib` first, then the
+adj-ribs; overridable per request), and the first view with a hit returns its
+active path as a `Match`. On adj-rib views the optional neighbor address is
+resolved to its `PeerId`s via `RouterRib::resolve_peer`, and the LPM is taken
+per peer (the deepest prefix holding a path from that peer). With no neighbor,
+or an ambiguous one, the lowest `(peer_address, bgp_id)` among matching peers
+wins.
 
 ## RIB views
 
