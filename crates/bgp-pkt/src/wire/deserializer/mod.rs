@@ -41,7 +41,9 @@ use netcalyx_parse_utils::{
 };
 
 use crate::BgpMessage;
-use crate::capabilities::{AddPathAddressFamily, AddPathCapability, BgpCapability, MultipleLabel};
+use crate::capabilities::{
+    AddPathAddressFamily, AddPathCapability, AddPathDirection, BgpCapability, MultipleLabel,
+};
 use crate::iana::{BgpMessageType, UndefinedBgpMessageType};
 use crate::notification::{BgpNotificationMessage, FiniteStateMachineError, MessageHeaderError};
 use crate::wire::deserializer::capabilities::BgpCapabilityParsingError;
@@ -118,7 +120,8 @@ impl AddPathMap {
     pub fn get(&self, address_type: &AddressType) -> Option<AddPathAddressFamily> {
         let send = self.send.contains(address_type);
         let receive = self.receive.contains(address_type);
-        (send || receive).then(|| AddPathAddressFamily::new(*address_type, send, receive))
+        AddPathDirection::from_flags(send, receive)
+            .map(|direction| AddPathAddressFamily::new(*address_type, direction))
     }
 
     pub fn clear(&mut self) {
@@ -352,12 +355,9 @@ impl BgpParsingContext {
     pub fn update_add_path(&mut self, add_path: &AddPathCapability) {
         let support = AddPathMap::from_iter(add_path.address_families().iter().copied());
         for address_family in add_path.address_families() {
-            let address_type = address_family.address_type();
-            self.add_path.insert(AddPathAddressFamily::new(
-                address_type,
-                support.add_path_enabled(address_type, MessageDirection::Outbound),
-                support.add_path_enabled(address_type, MessageDirection::Inbound),
-            ));
+            if let Some(family) = support.get(&address_family.address_type()) {
+                self.add_path.insert(family);
+            }
         }
     }
 
@@ -368,6 +368,9 @@ impl BgpParsingContext {
         multiple_label: &MultipleLabel,
         direction: MessageDirection,
     ) {
+        if multiple_label.count() < 2 {
+            return;
+        }
         let limits = self
             .multiple_labels
             .0
@@ -409,7 +412,7 @@ impl BgpParsingContext {
             BgpCapability::MultipleLabels(multiple_labels) => {
                 let mut seen = HashSet::new();
                 for multiple_label in multiple_labels.labels() {
-                    if seen.insert(multiple_label.address_type()) {
+                    if multiple_label.count() >= 2 && seen.insert(multiple_label.address_type()) {
                         self.update_multiple_label_capability(multiple_label, direction);
                     }
                 }

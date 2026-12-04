@@ -252,8 +252,7 @@ impl WritablePdu<AddPathCapabilityWritingError> for AddPathCapability {
 }
 
 impl WritablePdu<AddPathCapabilityWritingError> for AddPathAddressFamily {
-    // 2 octet AFI, 1 reserved, and 1 SAFI
-    const BASE_LENGTH: usize = 4;
+    const BASE_LENGTH: usize = ADD_PATH_TUPLE_LENGTH;
 
     fn len(&self) -> usize {
         Self::BASE_LENGTH
@@ -261,11 +260,7 @@ impl WritablePdu<AddPathCapabilityWritingError> for AddPathAddressFamily {
     fn write<T: Write>(&self, writer: &mut T) -> Result<(), AddPathCapabilityWritingError> {
         writer.write_u16::<NetworkEndian>(self.address_type().address_family().into())?;
         writer.write_u8(self.address_type().subsequent_address_family().into())?;
-        // Flip second bit if send is enabled
-        let send = u8::from(self.send()) * 2;
-        // Flip first bit if send is enabled
-        let receive = u8::from(self.receive());
-        writer.write_u8(send | receive)?;
+        writer.write_u8(self.direction() as u8)?;
         Ok(())
     }
 }

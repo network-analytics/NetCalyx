@@ -158,12 +158,12 @@ impl<'a> ReadablePdu<'a, LocatedBgpCapabilityParsingError<'a>> for BgpCapability
                 }
                 BgpCapabilityCode::MultipleLabelsCapability => {
                     let (buf, data) = nom::multi::length_data(be_u8)(buf)?;
-                    let (_, cap) = parse_till_empty_into_located(data)?;
-                    let cap = MultipleLabelsCapability::new(cap).map_err(|error| {
+                    let (_, labels) = parse_till_empty_into_located(data)?;
+                    let cap = MultipleLabelsCapability::new(labels).map_err(|error| {
                         nom::Err::Error(LocatedBgpCapabilityParsingError::new(
                             data,
                             BgpCapabilityParsingError::MultipleLabelError(
-                                MultipleLabelParsingError::TooManyMultipleLabelsError(error),
+                                MultipleLabelParsingError::InvalidMultipleLabelCount(error),
                             ),
                         ))
                     })?;
@@ -401,6 +401,7 @@ pub enum AddPathCapabilityParsingError {
     SubsequentAddressFamilyError(#[from_external] UndefinedSubsequentAddressFamily),
     AddressTypeError(InvalidAddressType),
     InvalidAddPathSendReceiveValue(u8),
+    InvalidTupleCount(InvalidAddPathTupleCount),
 }
 
 impl<'a> ReadablePdu<'a, LocatedAddPathCapabilityParsingError<'a>> for AddPathCapability {
@@ -410,7 +411,13 @@ impl<'a> ReadablePdu<'a, LocatedAddPathCapabilityParsingError<'a>> for AddPathCa
         let (buf, params_buf) = nom::multi::length_data(be_u8)(buf)?;
         let (_, address_families) = parse_till_empty(params_buf)?;
 
-        Ok((buf, AddPathCapability::new(address_families)))
+        let capability = AddPathCapability::new(address_families).map_err(|err| {
+            nom::Err::Error(LocatedAddPathCapabilityParsingError::new(
+                params_buf,
+                AddPathCapabilityParsingError::InvalidTupleCount(err),
+            ))
+        })?;
+        Ok((buf, capability))
     }
 }
 
@@ -430,18 +437,14 @@ impl<'a> ReadablePdu<'a, LocatedAddPathCapabilityParsingError<'a>> for AddPathAd
                 )));
             }
         };
-        let (buf, (receive, send)) = nom::combinator::map_res(be_u8, |send_receive| {
-            if send_receive > 0x03u8 {
-                Err(AddPathCapabilityParsingError::InvalidAddPathSendReceiveValue(send_receive))
-            } else {
-                Ok((
-                    send_receive & 0x01u8 == 0x01u8,
-                    send_receive & 0x02u8 == 0x02u8,
-                ))
-            }
+        let (buf, direction) = nom::combinator::map_res(be_u8, |value| match value {
+            1 => Ok(AddPathDirection::Receive),
+            2 => Ok(AddPathDirection::Send),
+            3 => Ok(AddPathDirection::Both),
+            _ => Err(AddPathCapabilityParsingError::InvalidAddPathSendReceiveValue(value)),
         })(buf)?;
 
-        Ok((buf, AddPathAddressFamily::new(address_type, send, receive)))
+        Ok((buf, AddPathAddressFamily::new(address_type, direction)))
     }
 }
 
@@ -509,7 +512,7 @@ impl<'a> ReadablePdu<'a, LocatedExtendedNextHopEncodingCapabilityParsingError<'a
 pub enum MultipleLabelParsingError {
     #[serde(with = "ErrorKindSerdeDeref")]
     NomError(#[from_nom] ErrorKind),
-    TooManyMultipleLabelsError(#[from_external] TooManyMultipleLabelsError),
+    InvalidMultipleLabelCount(#[from_external] InvalidMultipleLabelCount),
     AddressFamilyError(#[from_external] UndefinedAddressFamily),
     SubsequentAddressFamilyError(#[from_external] UndefinedSubsequentAddressFamily),
     AddressTypeError(InvalidAddressType),
