@@ -32,6 +32,7 @@
 //!   actor
 use crate::publishers::LoggingProducerContext;
 use ipnet::IpNet;
+use netcalyx_netconf_proto::yang_push::types::SubscriptionId;
 use netcalyx_netconf_proto::yanglib::{
     DependencyError, PermissiveVersionChecker, SchemaConstructionError, SchemaLoadingError,
     YangLibrary,
@@ -51,6 +52,7 @@ use rdkafka::producer::{BaseRecord, Producer, ThreadedProducer};
 use schema_registry_client::rest::schema_registry_client::{Client, SchemaRegistryClient};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::time::{Duration, Instant};
 use strum::VariantNames;
 use tokio::sync::{mpsc, oneshot};
@@ -59,6 +61,53 @@ use tracing::{debug, error, info, trace, warn};
 
 /// Maximum polling interval when Kafka message queue is full
 const MAX_POLLING_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Minimum interval between two missing content ID warnings for the same
+/// subscription
+const MISSING_CONTENT_ID_WARN_INTERVAL: Duration = Duration::from_secs(60 * 60);
+
+/// Rate limits a warning per key: a key is allowed to warn once per
+/// `interval`.
+///
+/// Entries older than `interval` are pruned whenever a warning is emitted, so
+/// keys that stop warning (e.g. a subscription that went away) don't
+/// accumulate.
+#[derive(Debug)]
+struct WarnThrottle<K> {
+    interval: Duration,
+    last_warned: HashMap<K, Instant>,
+}
+
+impl<K: Eq + std::hash::Hash> WarnThrottle<K> {
+    fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            last_warned: HashMap::new(),
+        }
+    }
+
+    /// Returns `true` if `key` hasn't warned within the last `interval`, and
+    /// records `now` as its last warning time in that case
+    fn should_warn(&mut self, key: K, now: Instant) -> bool {
+        if let Some(&last) = self.last_warned.get(&key)
+            && now.saturating_duration_since(last) < self.interval
+        {
+            return false;
+        }
+        let interval = self.interval;
+        self.last_warned
+            .retain(|_, last| now.saturating_duration_since(*last) < interval);
+        self.last_warned.insert(key, now);
+        true
+    }
+
+    /// Forget `key`, so its next warning is emitted immediately
+    fn clear(&mut self, key: &K) {
+        if !self.last_warned.is_empty() {
+            self.last_warned.remove(key);
+        }
+    }
+}
 
 // --- config ---
 
@@ -93,7 +142,7 @@ pub trait YangConverter<T, E: std::error::Error> {
     fn serialize_json(&self, input: T) -> Result<Vec<u8>, E>;
 
     /// Get the [SubscriptionInfo] of a given message
-    fn subscription_info(&self, input: &T) -> Option<SubscriptionInfo>;
+    fn subscription_info(&self, input: &T) -> SubscriptionInfo;
 }
 
 /// Configuration for the Kafka YANG publisher
@@ -121,16 +170,8 @@ where
 // --- telemetry ---
 
 /// Build OTel tags (peer address + subscription context) for schema
-/// lookup metrics, when subscription info is available
-fn subscription_info_tags(
-    subscription_info: Option<&SubscriptionInfo>,
-) -> Vec<opentelemetry::KeyValue> {
-    let Some(subscription_info) = subscription_info else {
-        return vec![opentelemetry::KeyValue::new(
-            "network.peer.address",
-            "unknown".to_string(),
-        )];
-    };
+/// lookup metrics
+fn subscription_info_tags(subscription_info: &SubscriptionInfo) -> Vec<opentelemetry::KeyValue> {
     vec![
         opentelemetry::KeyValue::new(
             "network.peer.address",
@@ -435,6 +476,9 @@ where
     extension_yang_library: Option<(YangLibrary, HashMap<Box<str>, Box<str>>)>,
     /// [ContentId] to schema registry ID mapping cache
     schema_id_cache: HashMap<ContentId, i32>,
+    /// Throttles the missing content ID warning per subscription (peer IP,
+    /// subscription ID) rather than logging it per message
+    missing_content_id_warnings: WarnThrottle<(IpAddr, SubscriptionId)>,
     cache_req_tx: async_channel::Sender<CacheLookupCommand>,
     _phantom: std::marker::PhantomData<(T, E)>,
 }
@@ -542,6 +586,7 @@ where
             default_schema_id,
             extension_yang_library,
             schema_id_cache,
+            missing_content_id_warnings: WarnThrottle::new(MISSING_CONTENT_ID_WARN_INTERVAL),
             cache_req_tx,
             _phantom: std::marker::PhantomData,
         })
@@ -574,10 +619,14 @@ where
     async fn register_schema(
         &mut self,
         content_id: Option<&str>,
-        subscription_info: Option<&SubscriptionInfo>,
+        subscription_info: &SubscriptionInfo,
     ) -> Result<Option<i32>, KafkaYangPublisherActorError<E>> {
         let mut tags = subscription_info_tags(subscription_info);
+        let warn_key = (subscription_info.peer_ip(), subscription_info.id());
         let id = if let Some(id) = content_id {
+            // Re-arm the warning in case the subscription loses its content ID
+            // again later
+            self.missing_content_id_warnings.clear(&warn_key);
             id
         } else {
             let reason = if self.default_schema_id.is_some() {
@@ -590,41 +639,37 @@ where
                 <&str>::from(reason),
             ));
             self.stats.schema_fallbacks.add(1, &tags);
+            // The outcome is the same for every message of a subscription, so
+            // only warn once per interval; the `schema_fallbacks` counter
+            // tracks the volume. The subscription ID can be reused by a new
+            // subscription, so the warning must not be suppressed forever
+            if !self
+                .missing_content_id_warnings
+                .should_warn(warn_key, Instant::now())
+            {
+                return Ok(self.default_schema_id);
+            }
             return if let Some(default_schema_id) = self.default_schema_id {
-                if let Some(subscription_info) = subscription_info {
-                    warn!(
-                        peer_ip=%subscription_info.peer_ip(),
-                        subscription_id=subscription_info.id(),
-                        router_content_id=subscription_info.content_id(),
-                        target=%subscription_info.target(),
-                        default_schema_id,
-                        "No content ID provided and for subscription, \
-                        using default schema ID"
-                    );
-                } else {
-                    warn!(
-                        default_schema_id,
-                        "No content ID provided and no subscription information, \
-                        using default schema ID"
-                    );
-                }
+                warn!(
+                    peer_ip=%subscription_info.peer_ip(),
+                    subscription_id=subscription_info.id(),
+                    router_content_id=subscription_info.content_id(),
+                    target=%subscription_info.target(),
+                    default_schema_id,
+                    "No content ID provided for subscription, \
+                    using default schema ID (throttled per subscription)"
+                );
                 Ok(Some(default_schema_id))
             } else {
-                if let Some(subscription_info) = subscription_info {
-                    warn!(
-                        peer_ip=%subscription_info.peer_ip(),
-                        subscription_id=subscription_info.id(),
-                        router_content_id=subscription_info.content_id(),
-                        target=%subscription_info.target(),
-                        "No content ID provided, for subscription, \
-                        and no default schema ID configured!, falling back to not using any schema"
-                    );
-                } else {
-                    warn!(
-                        "No content ID provided, no subscription information, \
-                        and no default schema ID configured!, falling back to not using any schema"
-                    );
-                }
+                warn!(
+                    peer_ip=%subscription_info.peer_ip(),
+                    subscription_id=subscription_info.id(),
+                    router_content_id=subscription_info.content_id(),
+                    target=%subscription_info.target(),
+                    "No content ID provided for subscription, \
+                    and no default schema ID configured!, falling back to not using any schema \
+                    (throttled per subscription)"
+                );
                 Ok(None)
             };
         };
@@ -632,23 +677,15 @@ where
         // Check if we already have this schema registered
         if let Some(&schema_id) = self.schema_id_cache.get(id) {
             self.stats.cache_hits.add(1, &tags);
-            if let Some(subscription_info) = subscription_info {
-                trace!(
-                    peer_ip=%subscription_info.peer_ip(),
-                    subscription_id=subscription_info.id(),
-                    router_content_id=subscription_info.content_id(),
-                    target=%subscription_info.target(),
-                    schema_id,
-                    content_id,
-                    "Found schemaID for the corresponding contentID"
-                );
-            } else {
-                trace!(
-                    schema_id,
-                    content_id,
-                    "Found schemaID for the corresponding contentID without subscription info"
-                );
-            }
+            trace!(
+                peer_ip=%subscription_info.peer_ip(),
+                subscription_id=subscription_info.id(),
+                router_content_id=subscription_info.content_id(),
+                target=%subscription_info.target(),
+                schema_id,
+                content_id,
+                "Found schemaID for the corresponding contentID"
+            );
 
             return Ok(Some(schema_id));
         }
@@ -863,7 +900,7 @@ where
         let content_id = self.config.yang_converter.content_id(&input);
         let subscription_info = self.config.yang_converter.subscription_info(&input);
         let key = self.config.yang_converter.get_key(&input);
-        let tags = subscription_info_tags(subscription_info.as_ref());
+        let tags = subscription_info_tags(&subscription_info);
 
         let encoded_value = match self.config.yang_converter.serialize_json(input) {
             Ok(bytes) => bytes,
@@ -898,7 +935,7 @@ where
 
         // Get schema ID
         let schema_id = self
-            .register_schema(content_id.as_deref(), subscription_info.as_ref())
+            .register_schema(content_id.as_deref(), &subscription_info)
             .await?;
 
         let mut headers = OwnedHeaders::new();
@@ -994,7 +1031,7 @@ where
                             let subscription_info = self.config.yang_converter.subscription_info(&msg);
                             self.stats
                                 .received
-                                .add(1, &subscription_info_tags(subscription_info.as_ref()));
+                                .add(1, &subscription_info_tags(&subscription_info));
                             if let Err(err) = self.send(msg).await {
                                 error!("Error sending message to Kafka: {err}");
                             }
@@ -1067,5 +1104,66 @@ where
             .send(KafkaYangPublisherActorCommand::Shutdown)
             .await
             .map_err(|_| KafkaYangPublisherActorHandleError::SendError)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const INTERVAL: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn test_warn_throttle_suppresses_within_interval() {
+        let mut throttle = WarnThrottle::new(INTERVAL);
+        let start = Instant::now();
+
+        assert!(throttle.should_warn(1, start));
+        assert!(!throttle.should_warn(1, start));
+        assert!(!throttle.should_warn(1, start + INTERVAL - Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn test_warn_throttle_warns_again_after_interval() {
+        let mut throttle = WarnThrottle::new(INTERVAL);
+        let start = Instant::now();
+
+        assert!(throttle.should_warn(1, start));
+        assert!(throttle.should_warn(1, start + INTERVAL));
+        assert!(!throttle.should_warn(1, start + INTERVAL));
+    }
+
+    #[test]
+    fn test_warn_throttle_keys_are_independent() {
+        let mut throttle = WarnThrottle::new(INTERVAL);
+        let start = Instant::now();
+
+        assert!(throttle.should_warn(1, start));
+        assert!(throttle.should_warn(2, start));
+        assert!(!throttle.should_warn(1, start));
+    }
+
+    #[test]
+    fn test_warn_throttle_clear_rearms_key() {
+        let mut throttle = WarnThrottle::new(INTERVAL);
+        let start = Instant::now();
+
+        assert!(throttle.should_warn(1, start));
+        throttle.clear(&1);
+        assert!(throttle.should_warn(1, start));
+    }
+
+    #[test]
+    fn test_warn_throttle_prunes_expired_keys() {
+        let mut throttle = WarnThrottle::new(INTERVAL);
+        let start = Instant::now();
+
+        assert!(throttle.should_warn(1, start));
+        assert!(throttle.should_warn(2, start + INTERVAL / 2));
+        assert!(throttle.should_warn(3, start + INTERVAL));
+
+        let mut keys: Vec<_> = throttle.last_warned.keys().copied().collect();
+        keys.sort();
+        assert_eq!(keys, vec![2, 3]);
     }
 }
