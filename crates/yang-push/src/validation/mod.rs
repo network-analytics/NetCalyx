@@ -139,4 +139,7 @@ mod subscription;
 
 pub use actor::{ValidationActorError, ValidationActorHandle, ValidationActorHandleError};
 pub use processing::ValidatedNotification;
+pub use state::{
+    CachedPeerSnapshot, CachedSubscriptionSnapshot, ClearCacheReport, YangPushCacheSnapshot,
+};
 pub use stats::ValidationStats;
