@@ -368,6 +368,9 @@ impl BgpParsingContext {
         multiple_label: &MultipleLabel,
         direction: MessageDirection,
     ) {
+        if multiple_label.count() < 2 {
+            return;
+        }
         let limits = self
             .multiple_labels
             .0
@@ -409,7 +412,7 @@ impl BgpParsingContext {
             BgpCapability::MultipleLabels(multiple_labels) => {
                 let mut seen = HashSet::new();
                 for multiple_label in multiple_labels.labels() {
-                    if seen.insert(multiple_label.address_type()) {
+                    if multiple_label.count() >= 2 && seen.insert(multiple_label.address_type()) {
                         self.update_multiple_label_capability(multiple_label, direction);
                     }
                 }

@@ -300,7 +300,8 @@ fn test_bmp_v4_route_monitoring_with_stateless_parsing() -> Result<(), BmpMessag
                             AddressType::Ipv4Unicast,
                             true,
                             true,
-                        )]),
+                        )])
+                        .unwrap(),
                     )),
                 )
                 .unwrap(),

@@ -44,6 +44,29 @@ fn test_multiple_labels() -> Result<(), BGPCapabilityWritingError> {
 }
 
 #[test]
+fn test_multiple_labels_rejects_empty_capability() {
+    let wire = [8, 0];
+    let error = LocatedBgpCapabilityParsingError::new(
+        unsafe { Span::new_from_raw_offset(2, &wire[2..]) },
+        BgpCapabilityParsingError::MultipleLabelError(MultipleLabelParsingError::ValidationError(
+            InvalidMultipleLabelCount(0),
+        )),
+    );
+    test_parse_error::<BgpCapability, LocatedBgpCapabilityParsingError<'_>>(&wire, &error);
+}
+
+#[test]
+fn test_multiple_labels_preserves_counts() -> Result<(), BGPCapabilityWritingError> {
+    let wire = [8, 12, 0, 1, 4, 0, 0, 1, 4, 1, 0, 1, 4, 255];
+    let entries =
+        [0, 1, 255].map(|count| MultipleLabel::new(AddressType::Ipv4NlriMplsLabels, count));
+    let capability =
+        BgpCapability::MultipleLabels(MultipleLabelsCapability::new(entries.to_vec()).unwrap());
+    test_parsed_completely(&wire, &capability);
+    test_write(&capability, &wire)
+}
+
+#[test]
 fn test_route_refresh() -> Result<(), BGPCapabilityWritingError> {
     let good_wire = [0x02, 0x00];
     let bad_wire = [0x02, 1];
@@ -228,15 +251,21 @@ fn test_parse_add_path() -> Result<(), BGPCapabilityWritingError> {
     let bad_send_receive_wire = [0x45, 0x04, 0x00, 0x02, 0x01, 0x04];
     let bad_incomplete_wire = [0x45, 0x03, 0x00, 0x02, 0x01, 0x03];
 
-    let good = BgpCapability::AddPath(AddPathCapability::new(vec![AddPathAddressFamily::new(
-        AddressType::Ipv6Unicast,
-        true,
-        true,
-    )]));
-    let good_long = BgpCapability::AddPath(AddPathCapability::new(vec![
-        AddPathAddressFamily::new(AddressType::Ipv4Unicast, true, false),
-        AddPathAddressFamily::new(AddressType::Ipv6Unicast, false, true),
-    ]));
+    let good = BgpCapability::AddPath(
+        AddPathCapability::new(vec![AddPathAddressFamily::new(
+            AddressType::Ipv6Unicast,
+            true,
+            true,
+        )])
+        .unwrap(),
+    );
+    let good_long = BgpCapability::AddPath(
+        AddPathCapability::new(vec![
+            AddPathAddressFamily::new(AddressType::Ipv4Unicast, true, false),
+            AddPathAddressFamily::new(AddressType::Ipv6Unicast, false, true),
+        ])
+        .unwrap(),
+    );
     let bad_send_receive = LocatedBgpCapabilityParsingError::new(
         unsafe { Span::new_from_raw_offset(5, &bad_send_receive_wire[5..]) },
         BgpCapabilityParsingError::AddPathCapabilityError(
@@ -264,6 +293,44 @@ fn test_parse_add_path() -> Result<(), BGPCapabilityWritingError> {
     test_write(&good, &good_wire)?;
 
     Ok(())
+}
+
+#[test]
+fn test_add_path_tuple_count() -> Result<(), BGPCapabilityWritingError> {
+    let family = AddPathAddressFamily::new(AddressType::Ipv4Unicast, true, true);
+    for count in [0, 64] {
+        let address_families = vec![family; count];
+        let json = serde_json::json!({ "address_families": &address_families });
+        assert_eq!(
+            AddPathCapability::new(address_families),
+            Err(InvalidAddPathTupleCount(count))
+        );
+        assert!(serde_json::from_value::<AddPathCapability>(json).is_err());
+    }
+
+    let empty_wire = [0x45, 0x00];
+    let empty_error = LocatedBgpCapabilityParsingError::new(
+        unsafe { Span::new_from_raw_offset(2, &empty_wire[2..]) },
+        BgpCapabilityParsingError::AddPathCapabilityError(
+            AddPathCapabilityParsingError::InvalidTupleCount(InvalidAddPathTupleCount(0)),
+        ),
+    );
+    test_parse_error::<BgpCapability, LocatedBgpCapabilityParsingError<'_>>(
+        &empty_wire,
+        &empty_error,
+    );
+
+    let max = AddPathCapability::new(vec![family; 63]).unwrap();
+    let json = serde_json::to_value(&max).unwrap();
+    assert_eq!(
+        serde_json::from_value::<AddPathCapability>(json).unwrap(),
+        max
+    );
+    let capability = BgpCapability::AddPath(max);
+    let mut max_wire = vec![0x45, 252];
+    max_wire.extend([0, 1, 1, 3].repeat(63));
+    test_parsed_completely(&max_wire, &capability);
+    test_write(&capability, &max_wire)
 }
 
 #[test]

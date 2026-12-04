@@ -252,8 +252,7 @@ impl WritablePdu<AddPathCapabilityWritingError> for AddPathCapability {
 }
 
 impl WritablePdu<AddPathCapabilityWritingError> for AddPathAddressFamily {
-    // 2 octet AFI, 1 reserved, and 1 SAFI
-    const BASE_LENGTH: usize = 4;
+    const BASE_LENGTH: usize = ADD_PATH_TUPLE_LENGTH;
 
     fn len(&self) -> usize {
         Self::BASE_LENGTH
