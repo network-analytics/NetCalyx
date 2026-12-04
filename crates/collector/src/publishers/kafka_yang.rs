@@ -51,7 +51,7 @@ use rdkafka::message::{Header, OwnedHeaders};
 use rdkafka::producer::{BaseRecord, Producer, ThreadedProducer};
 use schema_registry_client::rest::schema_registry_client::{Client, SchemaRegistryClient};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 use strum::VariantNames;
@@ -61,6 +61,53 @@ use tracing::{debug, error, info, trace, warn};
 
 /// Maximum polling interval when Kafka message queue is full
 const MAX_POLLING_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Minimum interval between two missing content ID warnings for the same
+/// subscription
+const MISSING_CONTENT_ID_WARN_INTERVAL: Duration = Duration::from_secs(60 * 60);
+
+/// Rate limits a warning per key: a key is allowed to warn once per
+/// `interval`.
+///
+/// Entries older than `interval` are pruned whenever a warning is emitted, so
+/// keys that stop warning (e.g. a subscription that went away) don't
+/// accumulate.
+#[derive(Debug)]
+struct WarnThrottle<K> {
+    interval: Duration,
+    last_warned: HashMap<K, Instant>,
+}
+
+impl<K: Eq + std::hash::Hash> WarnThrottle<K> {
+    fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            last_warned: HashMap::new(),
+        }
+    }
+
+    /// Returns `true` if `key` hasn't warned within the last `interval`, and
+    /// records `now` as its last warning time in that case
+    fn should_warn(&mut self, key: K, now: Instant) -> bool {
+        if let Some(&last) = self.last_warned.get(&key)
+            && now.saturating_duration_since(last) < self.interval
+        {
+            return false;
+        }
+        let interval = self.interval;
+        self.last_warned
+            .retain(|_, last| now.saturating_duration_since(*last) < interval);
+        self.last_warned.insert(key, now);
+        true
+    }
+
+    /// Forget `key`, so its next warning is emitted immediately
+    fn clear(&mut self, key: &K) {
+        if !self.last_warned.is_empty() {
+            self.last_warned.remove(key);
+        }
+    }
+}
 
 // --- config ---
 
@@ -429,10 +476,9 @@ where
     extension_yang_library: Option<(YangLibrary, HashMap<Box<str>, Box<str>>)>,
     /// [ContentId] to schema registry ID mapping cache
     schema_id_cache: HashMap<ContentId, i32>,
-    /// Subscriptions (peer IP, subscription ID) already warned about for
-    /// missing a content ID, so the warning is logged once per subscription
-    /// rather than per message
-    warned_missing_content_id: HashSet<(IpAddr, SubscriptionId)>,
+    /// Throttles the missing content ID warning per subscription (peer IP,
+    /// subscription ID) rather than logging it per message
+    missing_content_id_warnings: WarnThrottle<(IpAddr, SubscriptionId)>,
     cache_req_tx: async_channel::Sender<CacheLookupCommand>,
     _phantom: std::marker::PhantomData<(T, E)>,
 }
@@ -540,7 +586,7 @@ where
             default_schema_id,
             extension_yang_library,
             schema_id_cache,
-            warned_missing_content_id: HashSet::new(),
+            missing_content_id_warnings: WarnThrottle::new(MISSING_CONTENT_ID_WARN_INTERVAL),
             cache_req_tx,
             _phantom: std::marker::PhantomData,
         })
@@ -580,9 +626,7 @@ where
         let id = if let Some(id) = content_id {
             // Re-arm the warning in case the subscription loses its content ID
             // again later
-            if !self.warned_missing_content_id.is_empty() {
-                self.warned_missing_content_id.remove(&warn_key);
-            }
+            self.missing_content_id_warnings.clear(&warn_key);
             id
         } else {
             let reason = if self.default_schema_id.is_some() {
@@ -596,9 +640,13 @@ where
             ));
             self.stats.schema_fallbacks.add(1, &tags);
             // The outcome is the same for every message of a subscription, so
-            // only warn the first time; the `schema_fallbacks` counter tracks
-            // the volume
-            if !self.warned_missing_content_id.insert(warn_key) {
+            // only warn once per interval; the `schema_fallbacks` counter
+            // tracks the volume. The subscription ID can be reused by a new
+            // subscription, so the warning must not be suppressed forever
+            if !self
+                .missing_content_id_warnings
+                .should_warn(warn_key, Instant::now())
+            {
                 return Ok(self.default_schema_id);
             }
             return if let Some(default_schema_id) = self.default_schema_id {
@@ -609,7 +657,7 @@ where
                     target=%subscription_info.target(),
                     default_schema_id,
                     "No content ID provided for subscription, \
-                    using default schema ID (logged once per subscription)"
+                    using default schema ID (throttled per subscription)"
                 );
                 Ok(Some(default_schema_id))
             } else {
@@ -620,7 +668,7 @@ where
                     target=%subscription_info.target(),
                     "No content ID provided for subscription, \
                     and no default schema ID configured!, falling back to not using any schema \
-                    (logged once per subscription)"
+                    (throttled per subscription)"
                 );
                 Ok(None)
             };
@@ -1056,5 +1104,66 @@ where
             .send(KafkaYangPublisherActorCommand::Shutdown)
             .await
             .map_err(|_| KafkaYangPublisherActorHandleError::SendError)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const INTERVAL: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn test_warn_throttle_suppresses_within_interval() {
+        let mut throttle = WarnThrottle::new(INTERVAL);
+        let start = Instant::now();
+
+        assert!(throttle.should_warn(1, start));
+        assert!(!throttle.should_warn(1, start));
+        assert!(!throttle.should_warn(1, start + INTERVAL - Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn test_warn_throttle_warns_again_after_interval() {
+        let mut throttle = WarnThrottle::new(INTERVAL);
+        let start = Instant::now();
+
+        assert!(throttle.should_warn(1, start));
+        assert!(throttle.should_warn(1, start + INTERVAL));
+        assert!(!throttle.should_warn(1, start + INTERVAL));
+    }
+
+    #[test]
+    fn test_warn_throttle_keys_are_independent() {
+        let mut throttle = WarnThrottle::new(INTERVAL);
+        let start = Instant::now();
+
+        assert!(throttle.should_warn(1, start));
+        assert!(throttle.should_warn(2, start));
+        assert!(!throttle.should_warn(1, start));
+    }
+
+    #[test]
+    fn test_warn_throttle_clear_rearms_key() {
+        let mut throttle = WarnThrottle::new(INTERVAL);
+        let start = Instant::now();
+
+        assert!(throttle.should_warn(1, start));
+        throttle.clear(&1);
+        assert!(throttle.should_warn(1, start));
+    }
+
+    #[test]
+    fn test_warn_throttle_prunes_expired_keys() {
+        let mut throttle = WarnThrottle::new(INTERVAL);
+        let start = Instant::now();
+
+        assert!(throttle.should_warn(1, start));
+        assert!(throttle.should_warn(2, start + INTERVAL / 2));
+        assert!(throttle.should_warn(3, start + INTERVAL));
+
+        let mut keys: Vec<_> = throttle.last_warned.keys().copied().collect();
+        keys.sort();
+        assert_eq!(keys, vec![2, 3]);
     }
 }
