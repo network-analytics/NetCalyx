@@ -340,24 +340,80 @@ impl GracefulRestartAddressFamily {
     }
 }
 
+/// Size of one ADD-PATH tuple in octets.
+pub(crate) const ADD_PATH_TUPLE_LENGTH: usize = 4;
+const MAX_ADD_PATH_TUPLES: usize = u8::MAX as usize / ADD_PATH_TUPLE_LENGTH;
+
 /// Allows the advertisement on multiple paths for the same address prefix
 /// without replacing any previous ones.
 ///
-/// See [RFC7911](https://datatracker.ietf.org/doc/html/RFC7911)
+/// See [RFC7911](https://datatracker.ietf.org/doc/html/RFC7911#section-4)
 #[derive(Debug, Hash, Clone, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "fuzz", derive(arbitrary::Arbitrary))]
+#[serde(try_from = "AddPathCapabilityValue")]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct AddPathCapability {
     address_families: Vec<AddPathAddressFamily>,
 }
 
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+pub struct InvalidAddPathTupleCount(pub usize);
+
+impl Display for InvalidAddPathTupleCount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "ADD-PATH requires 1 to {MAX_ADD_PATH_TUPLES} tuples, got {}",
+            self.0
+        )
+    }
+}
+
+impl Error for InvalidAddPathTupleCount {}
+
 impl AddPathCapability {
-    pub const fn new(address_families: Vec<AddPathAddressFamily>) -> Self {
-        Self { address_families }
+    /// Constructs a capability with 1 to 63 address-family tuples.
+    ///
+    /// The capability length field is one octet and each tuple is four octets.
+    pub fn new(
+        address_families: Vec<AddPathAddressFamily>,
+    ) -> Result<Self, InvalidAddPathTupleCount> {
+        if (1..=MAX_ADD_PATH_TUPLES).contains(&address_families.len()) {
+            Ok(Self { address_families })
+        } else {
+            Err(InvalidAddPathTupleCount(address_families.len()))
+        }
     }
 
     pub const fn address_families(&self) -> &Vec<AddPathAddressFamily> {
         &self.address_families
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename = "AddPathCapability")]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+struct AddPathCapabilityValue {
+    #[cfg_attr(feature = "json-schema", schemars(length(min = 1, max = 63)))]
+    address_families: Vec<AddPathAddressFamily>,
+}
+
+impl TryFrom<AddPathCapabilityValue> for AddPathCapability {
+    type Error = InvalidAddPathTupleCount;
+
+    fn try_from(value: AddPathCapabilityValue) -> Result<Self, Self::Error> {
+        Self::new(value.address_families)
+    }
+}
+
+#[cfg(feature = "fuzz")]
+impl<'a> arbitrary::Arbitrary<'a> for AddPathCapability {
+    fn arbitrary(u: &mut arbitrary::Unstructured<'a>) -> arbitrary::Result<Self> {
+        let len = u.int_in_range(1..=MAX_ADD_PATH_TUPLES)?;
+        let mut address_families = Vec::with_capacity(len);
+        for _ in 0..len {
+            address_families.push(AddPathAddressFamily::arbitrary(u)?);
+        }
+        Self::new(address_families).map_err(|_| arbitrary::Error::IncorrectFormat)
     }
 }
 
@@ -486,32 +542,29 @@ impl ExtendedNextHopEncoding {
 /// bytes.
 pub const MAX_MULTIPLE_LABELS: usize = 63;
 
-/// Multiple Labels Capability, limited to [`MAX_MULTIPLE_LABELS`] entries.
+/// Multiple Labels Capability with 1 to [`MAX_MULTIPLE_LABELS`] entries.
 #[derive(Debug, Hash, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "Vec<MultipleLabel>")]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct MultipleLabelsCapability(Vec<MultipleLabel>);
 
-#[derive(Clone, Debug, Ord, PartialOrd, Eq, PartialEq, Hash, Serialize, Deserialize)]
-pub struct TooManyMultipleLabelsError;
+#[derive(Clone, Copy, Debug, Ord, PartialOrd, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct InvalidMultipleLabelCount(pub usize);
 
-impl Display for TooManyMultipleLabelsError {
+impl Display for InvalidMultipleLabelCount {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "Multiple Labels Capability cannot contain more than {MAX_MULTIPLE_LABELS} entries"
-        )
+        write!(f, "invalid Multiple Labels count: {}", self.0)
     }
 }
 
-impl Error for TooManyMultipleLabelsError {}
+impl Error for InvalidMultipleLabelCount {}
 
 impl MultipleLabelsCapability {
-    pub fn new(labels: Vec<MultipleLabel>) -> Result<Self, TooManyMultipleLabelsError> {
-        if labels.len() <= MAX_MULTIPLE_LABELS {
+    pub fn new(labels: Vec<MultipleLabel>) -> Result<Self, InvalidMultipleLabelCount> {
+        if (1..=MAX_MULTIPLE_LABELS).contains(&labels.len()) {
             Ok(Self(labels))
         } else {
-            Err(TooManyMultipleLabelsError)
+            Err(InvalidMultipleLabelCount(labels.len()))
         }
     }
 
@@ -525,7 +578,7 @@ impl MultipleLabelsCapability {
 }
 
 impl TryFrom<Vec<MultipleLabel>> for MultipleLabelsCapability {
-    type Error = TooManyMultipleLabelsError;
+    type Error = InvalidMultipleLabelCount;
 
     fn try_from(labels: Vec<MultipleLabel>) -> Result<Self, Self::Error> {
         Self::new(labels)
@@ -535,7 +588,7 @@ impl TryFrom<Vec<MultipleLabel>> for MultipleLabelsCapability {
 #[cfg(feature = "fuzz")]
 impl<'a> arbitrary::Arbitrary<'a> for MultipleLabelsCapability {
     fn arbitrary(u: &mut arbitrary::Unstructured<'a>) -> arbitrary::Result<Self> {
-        let len = u.int_in_range(0..=MAX_MULTIPLE_LABELS)?;
+        let len = u.int_in_range(1..=MAX_MULTIPLE_LABELS)?;
         let mut labels = Vec::with_capacity(len);
         for _ in 0..len {
             labels.push(MultipleLabel::arbitrary(u)?);
@@ -606,33 +659,45 @@ mod tests {
     }
 
     #[test]
+    fn multiple_label_json_preserves_counts() {
+        for count in [0, 1, 2, 255] {
+            let entry = MultipleLabel::new(AddressType::Ipv4NlriMplsLabels, count);
+            let json = serde_json::to_value(&entry).unwrap();
+            assert_eq!(
+                serde_json::from_value::<MultipleLabel>(json).unwrap(),
+                entry
+            );
+        }
+    }
+
+    #[test]
     fn multiple_labels_length_limit() {
-        for len in [0, MAX_MULTIPLE_LABELS] {
+        for len in [1, MAX_MULTIPLE_LABELS] {
             let entries = labels(len);
             let capability = MultipleLabelsCapability::new(entries.clone()).unwrap();
             assert_eq!(capability.labels(), entries.as_slice());
             assert_eq!(capability.into_inner(), entries);
             assert!(MultipleLabelsCapability::try_from(labels(len)).is_ok());
         }
-        for len in [MAX_MULTIPLE_LABELS + 1, 256] {
+        for len in [0, MAX_MULTIPLE_LABELS + 1, 256] {
             assert_eq!(
                 MultipleLabelsCapability::new(labels(len)),
-                Err(TooManyMultipleLabelsError)
+                Err(InvalidMultipleLabelCount(len))
             );
             assert_eq!(
                 MultipleLabelsCapability::try_from(labels(len)),
-                Err(TooManyMultipleLabelsError)
+                Err(InvalidMultipleLabelCount(len))
             );
         }
     }
 
     #[test]
     fn multiple_labels_json_length_limit() {
-        for len in [0, MAX_MULTIPLE_LABELS, MAX_MULTIPLE_LABELS + 1, 256] {
+        for len in [0, 1, MAX_MULTIPLE_LABELS, MAX_MULTIPLE_LABELS + 1, 256] {
             let entries = labels(len);
             let json = serde_json::to_string(&entries).unwrap();
             let result = serde_json::from_str::<MultipleLabelsCapability>(&json);
-            if len <= MAX_MULTIPLE_LABELS {
+            if (1..=MAX_MULTIPLE_LABELS).contains(&len) {
                 let capability = result.unwrap();
                 assert_eq!(serde_json::to_string(&capability).unwrap(), json);
                 assert_eq!(capability.into_inner(), entries);
@@ -641,13 +706,13 @@ mod tests {
                     result
                         .unwrap_err()
                         .to_string()
-                        .contains(&TooManyMultipleLabelsError.to_string())
+                        .contains(&InvalidMultipleLabelCount(len).to_string())
                 );
             }
             let json = format!(r#"{{"MultipleLabels":{json}}}"#);
             assert_eq!(
                 serde_json::from_str::<BgpCapability>(&json).is_ok(),
-                len <= MAX_MULTIPLE_LABELS
+                (1..=MAX_MULTIPLE_LABELS).contains(&len)
             );
         }
     }

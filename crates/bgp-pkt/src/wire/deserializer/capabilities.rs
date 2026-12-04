@@ -163,7 +163,7 @@ impl<'a> ReadablePdu<'a, LocatedBgpCapabilityParsingError<'a>> for BgpCapability
                         nom::Err::Error(LocatedBgpCapabilityParsingError::new(
                             data,
                             BgpCapabilityParsingError::MultipleLabelError(
-                                MultipleLabelParsingError::TooManyMultipleLabelsError(error),
+                                MultipleLabelParsingError::ValidationError(error),
                             ),
                         ))
                     })?;
@@ -401,6 +401,7 @@ pub enum AddPathCapabilityParsingError {
     SubsequentAddressFamilyError(#[from_external] UndefinedSubsequentAddressFamily),
     AddressTypeError(InvalidAddressType),
     InvalidAddPathSendReceiveValue(u8),
+    InvalidTupleCount(InvalidAddPathTupleCount),
 }
 
 impl<'a> ReadablePdu<'a, LocatedAddPathCapabilityParsingError<'a>> for AddPathCapability {
@@ -410,7 +411,13 @@ impl<'a> ReadablePdu<'a, LocatedAddPathCapabilityParsingError<'a>> for AddPathCa
         let (buf, params_buf) = nom::multi::length_data(be_u8)(buf)?;
         let (_, address_families) = parse_till_empty(params_buf)?;
 
-        Ok((buf, AddPathCapability::new(address_families)))
+        let capability = AddPathCapability::new(address_families).map_err(|err| {
+            nom::Err::Error(LocatedAddPathCapabilityParsingError::new(
+                params_buf,
+                AddPathCapabilityParsingError::InvalidTupleCount(err),
+            ))
+        })?;
+        Ok((buf, capability))
     }
 }
 
@@ -509,7 +516,7 @@ impl<'a> ReadablePdu<'a, LocatedExtendedNextHopEncodingCapabilityParsingError<'a
 pub enum MultipleLabelParsingError {
     #[serde(with = "ErrorKindSerdeDeref")]
     NomError(#[from_nom] ErrorKind),
-    TooManyMultipleLabelsError(#[from_external] TooManyMultipleLabelsError),
+    ValidationError(#[from_external] InvalidMultipleLabelCount),
     AddressFamilyError(#[from_external] UndefinedAddressFamily),
     SubsequentAddressFamilyError(#[from_external] UndefinedSubsequentAddressFamily),
     AddressTypeError(InvalidAddressType),
