@@ -20,9 +20,10 @@
 //! adj-ribs) and, within an adj-rib view, resolves the caller's neighbor
 //! address to a peer through [`PeerIndex`](crate::peers::PeerIndex) rather
 //! than scanning every peer. When an address is ambiguous (ties to several
-//! candidates) or no neighbor was given at all, the result is the lowest
-//! `(peer_address, bgp_id)` among the peers that have a match — arbitrary, but
-//! deterministic across calls.
+//! candidates) or no neighbor was given at all, the longest prefix held by any
+//! candidate wins, and the lowest `(peer_address, bgp_id)` among the
+//! candidates on it breaks the tie — arbitrary, but deterministic across
+//! calls.
 //!
 //! A lookup returns one [`Match`]: the active path (best, else primary, else
 //! lowest path-id) of the first view with a hit, plus the peer that answered
@@ -73,7 +74,6 @@ use std::sync::Arc;
 
 use ipnet::{Ipv4Net, Ipv6Net};
 use prefix_trie::{Prefix, PrefixMap};
-use smallvec::SmallVec;
 
 use netcalyx_bgp_pkt::nlri::RouteDistinguisher;
 use netcalyx_bmp_pkt::PeerKey;
@@ -303,7 +303,7 @@ where
             continue;
         };
         let hit = match view {
-            RibView::Loc => deepest_for(t, &net, None)
+            RibView::Loc => deepest_where(t, &net, |m| m.has(None))
                 .and_then(|(prefix, m)| Some((None, prefix, m.active_path_of(None)?))),
             _ => adj_hit(rib, neighbor_peers, t, &net).and_then(|(id, pk, prefix, m)| {
                 Some((Some(pk), prefix, m.active_path_of(Some(id))?))
@@ -316,28 +316,36 @@ where
     None
 }
 
-/// Deepest node covering `net` with a path tagged `peer`. Tries the trie's own
-/// LPM first and only walks the covering chain when that node lacks `peer`.
-fn deepest_for<'a, P, E>(
+/// Deepest node covering `net` that satisfies `pred`. Tries the trie's own LPM
+/// first and only walks the covering chain when that node fails `pred`.
+fn deepest_where<'a, P, E>(
     trie: &'a PrefixMap<P, Arc<MultiRoute<E>>>,
     net: &P,
-    peer: Option<PeerId>,
+    pred: impl Fn(&MultiRoute<E>) -> bool,
 ) -> Option<(P, &'a MultiRoute<E>)>
 where
     P: Prefix + Copy + 'a,
 {
     let hit = match trie.get_lpm(net) {
-        Some(hit) if hit.1.has(peer) => Some(hit),
-        Some(_) => trie.cover(net).filter(|(_, m)| m.has(peer)).last(),
+        Some(hit) if pred(hit.1) => Some(hit),
+        Some(_) => trie.cover(net).filter(|(_, m)| pred(m)).last(),
         None => None,
     };
     hit.map(|(prefix, m)| (prefix, m.as_ref()))
 }
 
-/// `neighbor_peers` is the peers carrying the caller's neighbor address, or
-/// `None` when the caller named no neighbor and any peer may answer. With
-/// several candidates, the lowest `(peer_address, bgp_id)` among those with a
-/// path wins: arbitrary, but deterministic across calls.
+/// Picks the adj-rib route for `net` among the allowed peers: all peers when
+/// `neighbor_peers` is `None` (no neighbor given), else the peers with the
+/// caller's neighbor address. The longest prefix sent by an allowed peer wins;
+/// if several allowed peers sent it, the lowest `(peer_address, bgp_id)` is
+/// picked, so the result is stable across calls.
+///
+/// E.g. looking up 10.1.1.1, where peer A (192.168.0.1) sent 10.0.0.0/8, and
+/// peers B (192.168.0.2) and C (192.168.0.3) both sent 10.1.0.0/16:
+/// - no neighbor: returns B's /16. The longer prefix beats A's lower address,
+///   and B's lower address beats C's.
+/// - neighbor 192.168.0.1: only A's routes qualify, so returns A's /8.
+/// - neighbor 192.168.0.3: only C's routes qualify, so returns C's /16.
 fn adj_hit<'a, P, E>(
     rib: &'a RouterRib,
     neighbor_peers: Option<&[PeerId]>,
@@ -347,27 +355,21 @@ fn adj_hit<'a, P, E>(
 where
     P: Prefix + Copy + 'a,
 {
-    if let Some(&[id]) = neighbor_peers {
-        let (prefix, multi) = deepest_for(trie, net, Some(id))?;
-        return Some((id, *rib.peers.key(id)?, prefix, multi));
+    if let Some([]) = neighbor_peers {
+        return None;
     }
-    // The lowest-keyed peer may only hold a shorter prefix, so walk the chain.
-    // Deepest covering node per peer; later (longer) nodes overwrite earlier.
-    let mut hits: SmallVec<[(PeerId, P, &'a MultiRoute<E>); 4]> = SmallVec::new();
-    for (prefix, multi) in trie.cover(net) {
-        for id in multi.paths.iter().filter_map(|r| r.peer) {
-            if neighbor_peers.is_some_and(|c| !c.contains(&id)) {
-                continue;
-            }
-            match hits.iter_mut().find(|(h, ..)| *h == id) {
-                Some(h) => *h = (id, prefix, multi.as_ref()),
-                None => hits.push((id, prefix, multi.as_ref())),
-            }
-        }
-    }
-    hits.into_iter()
-        .filter_map(|(id, prefix, multi)| Some((id, *rib.peers.key(id)?, prefix, multi)))
-        .min_by_key(|(_, pk, ..)| (pk.peer_address(), pk.bgp_id()))
+    let allowed = |id: PeerId| neighbor_peers.is_none_or(|c| c.contains(&id));
+    let (prefix, multi) = deepest_where(trie, net, |m| {
+        m.paths.iter().any(|r| r.peer.is_some_and(allowed))
+    })?;
+    let (id, pk) = multi
+        .paths
+        .iter()
+        .filter_map(|r| r.peer)
+        .filter(|&id| allowed(id))
+        .filter_map(|id| Some((id, *rib.peers.key(id)?)))
+        .min_by_key(|(_, pk)| (pk.peer_address(), pk.bgp_id()))?;
+    Some((id, pk, prefix, multi))
 }
 
 #[cfg(test)]
