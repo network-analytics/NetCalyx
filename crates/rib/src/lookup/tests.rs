@@ -236,7 +236,7 @@ fn view_precedence_prefers_adj_out_pre_over_adj_in_pre_when_both_match() {
 }
 
 #[test]
-fn neighbor_selects_the_exact_peer() {
+fn known_neighbor_selects_its_peer() {
     let mut router = RouterRib::default();
     let peer_a = peer_key(1, Ipv4Addr::new(192, 168, 0, 1));
     let peer_b = peer_key(2, Ipv4Addr::new(192, 168, 0, 2));
@@ -259,7 +259,7 @@ fn neighbor_selects_the_exact_peer() {
 }
 
 #[test]
-fn ambiguous_neighbor_picks_the_lowest_matching_candidate() {
+fn ambiguous_neighbor_picks_the_lowest_peer_address_among_matching_peers() {
     let mut router = RouterRib::default();
     // Same peer address resolves to three candidates (e.g. a flapping
     // session): one with no route for the looked-up prefix, and two
@@ -288,7 +288,42 @@ fn ambiguous_neighbor_picks_the_lowest_matching_candidate() {
 }
 
 #[test]
-fn neighbor_lpm_falls_back_to_a_shorter_prefix_held_by_that_peer() {
+fn ambiguous_neighbor_prefers_the_longest_prefix_among_its_peers() {
+    let mut router = RouterRib::default();
+    let outsider = peer_key(1, Ipv4Addr::new(192, 168, 0, 1));
+    let low = peer_key(2, Ipv4Addr::new(192, 168, 0, 3));
+    let high = peer_key(3, Ipv4Addr::new(192, 168, 0, 7));
+    let [id_outsider, id_low, id_high] = [outsider, low, high].map(|pk| router.add_peer(pk));
+    let mut rib = AfiSafiRib::<Routes<Ipv4Net>>::default();
+    let view = rib.adj_rib_view_mut(false, false);
+    for (prefix, id, path_id) in [
+        ("10.0.0.0/16", id_low, 16),
+        ("10.0.0.0/24", id_high, 24),
+        ("10.0.0.0/28", id_outsider, 28),
+    ] {
+        view.routes.insert(
+            prefix.parse().unwrap(),
+            Arc::new(MultiRoute {
+                paths: [route_from(Some(id), path_id)].into(),
+            }),
+        );
+    }
+    router.insert_table(RibContext::Global, AfiSafiTable::Ipv4Unicast(rib));
+    let neighbor = IpAddr::V4(Ipv4Addr::new(192, 168, 0, 100));
+    for id in [id_low, id_high] {
+        router.peer_index.insert((RibContext::Global, neighbor), id);
+    }
+
+    // The /28 is skipped (outsider is not a neighbor peer), and the /24 beats
+    // the /16 despite its peer's higher address.
+    let m = lookup(&router, &v4_request().neighbor(Some(neighbor))).unwrap();
+    assert_eq!(m.prefix, "10.0.0.0/24".parse::<Ipv4Net>().unwrap());
+    assert_eq!(m.route.path_id, 24);
+    assert_eq!(m.peer, Some(high));
+}
+
+#[test]
+fn known_neighbor_falls_back_to_a_shorter_prefix_from_its_peer() {
     let mut router = RouterRib::default();
     // The trie is shared: the deepest node (/24) belongs to another peer, so
     // the neighbor's own LPM is its /16, not a miss.
@@ -320,6 +355,36 @@ fn neighbor_lpm_falls_back_to_a_shorter_prefix_held_by_that_peer() {
 }
 
 #[test]
+fn known_neighbor_skips_views_without_its_peer() {
+    let mut router = RouterRib::default();
+    let mine = peer_key(1, Ipv4Addr::new(192, 168, 0, 1));
+    let other = peer_key(2, Ipv4Addr::new(192, 168, 0, 2));
+    let id_mine = router.add_peer(mine);
+    let id_other = router.add_peer(other);
+    let mut rib = AfiSafiRib::<Routes<Ipv4Net>>::default();
+    // adj-rib-out-pre comes first in DEFAULT_VIEW_ORDER but only has `other`.
+    for ((post_policy, adj_rib_out), id, path_id) in
+        [((false, true), id_other, 2), ((false, false), id_mine, 1)]
+    {
+        rib.adj_rib_view_mut(post_policy, adj_rib_out)
+            .routes
+            .insert(
+                "10.0.0.0/24".parse().unwrap(),
+                Arc::new(MultiRoute {
+                    paths: [route_from(Some(id), path_id)].into(),
+                }),
+            );
+    }
+    router.insert_table(RibContext::Global, AfiSafiTable::Ipv4Unicast(rib));
+
+    let req = v4_request().neighbor(Some(IpAddr::V4(Ipv4Addr::new(192, 168, 0, 1))));
+    let m = lookup(&router, &req).unwrap();
+    assert_eq!(m.view, RibView::AdjInPre);
+    assert_eq!(m.route.path_id, 1);
+    assert_eq!(m.peer, Some(mine));
+}
+
+#[test]
 fn unknown_neighbor_yields_no_match_even_if_other_peers_have_one() {
     let mut router = RouterRib::default();
     let id = router.add_peer(peer_key(1, Ipv4Addr::new(192, 168, 0, 1)));
@@ -337,7 +402,7 @@ fn unknown_neighbor_yields_no_match_even_if_other_peers_have_one() {
 }
 
 #[test]
-fn no_neighbor_picks_the_lowest_peer_address_deterministically() {
+fn missing_neighbor_picks_the_lowest_peer_address_on_a_tie() {
     let mut router = RouterRib::default();
     let peer_a = peer_key(1, Ipv4Addr::new(192, 168, 0, 5));
     let peer_b = peer_key(2, Ipv4Addr::new(192, 168, 0, 2));
@@ -562,7 +627,7 @@ fn loc_rib_empty_deepest_node_falls_back_to_a_shorter_loc_rib_prefix() {
 }
 
 #[test]
-fn no_neighbor_prefers_the_longest_prefix_over_the_lowest_peer() {
+fn missing_neighbor_prefers_the_longest_prefix_over_a_lower_peer_address() {
     let mut router = RouterRib::default();
     let low = peer_key(1, Ipv4Addr::new(192, 168, 0, 1));
     let high = peer_key(2, Ipv4Addr::new(192, 168, 0, 9));
@@ -590,7 +655,39 @@ fn no_neighbor_prefers_the_longest_prefix_over_the_lowest_peer() {
 }
 
 #[test]
-fn removed_peer_no_longer_answers() {
+fn missing_neighbor_returns_the_active_path_of_the_lowest_address_peer() {
+    let mut router = RouterRib::default();
+    let lowest = peer_key(1, Ipv4Addr::new(192, 168, 0, 1));
+    let other = peer_key(2, Ipv4Addr::new(192, 168, 0, 2));
+    let id_lowest = router.add_peer(lowest);
+    let id_other = router.add_peer(other);
+    let unmarked = |id, path_id| Route {
+        path_marking: PathMarking::new(netcalyx_bmp_pkt::v4::PathStatus::empty(), None),
+        ..route_from(Some(id), path_id)
+    };
+    let mut rib = AfiSafiRib::<Routes<Ipv4Net>>::default();
+    rib.adj_rib_view_mut(false, false).routes.insert(
+        "10.0.0.0/24".parse().unwrap(),
+        Arc::new(MultiRoute {
+            paths: [
+                route_from(Some(id_other), 1),
+                unmarked(id_lowest, 5),
+                unmarked(id_lowest, 3),
+            ]
+            .into(),
+        }),
+    );
+    router.insert_table(RibContext::Global, AfiSafiTable::Ipv4Unicast(rib));
+
+    // `lowest` wins the tie-break; `other`'s BEST path is not considered, so
+    // `lowest`'s own lowest path-id is returned.
+    let m = lookup(&router, &v4_request()).unwrap();
+    assert_eq!(m.peer, Some(lowest));
+    assert_eq!(m.route.path_id, 3);
+}
+
+#[test]
+fn removed_peer_routes_are_no_longer_returned() {
     let mut router = RouterRib::default();
     let gone = peer_key(1, Ipv4Addr::new(192, 168, 0, 1));
     let kept = peer_key(2, Ipv4Addr::new(192, 168, 0, 2));
