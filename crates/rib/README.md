@@ -59,7 +59,7 @@ tries = P × 5_views     # the VPN families additionally multiply by V (one trie
 
 Each route carries the `PeerId` it was learned from (`None` for loc-rib
 paths). Path-IDs are only unique per peer, so on an adj-rib view a
-`MultiRoute` can hold several paths with the same ID; peer-scoped lookups
+`MultiRoute` can hold several paths with the same ID; its peer-scoped accessors
 (`active_path_of`, `find_by_path_id`) take `Some(peer)`, and `None` means any
 peer. Peers are interned per router in `PeerTable`, and ids are recycled
 when a peer is removed.
@@ -78,15 +78,19 @@ wherever the new snapshot still shares the value. See also the module doc on
 
 ## Lookups
 
-`lookup::lookup` resolves one address against a `RouterRib` for a list of
-`LookupTarget`s (`(context, afi-safi[, rd])`), tried in order. Within a target,
-views are consulted in `DEFAULT_VIEW_ORDER` (`loc-rib` first, then the
-adj-ribs; overridable per request), and the first view with a hit returns its
-active path as a `Match`. On adj-rib views the optional neighbor address is
-resolved to its `PeerId`s via `RouterRib::resolve_peer`, and the LPM is taken
-per peer (the deepest prefix holding a path from that peer). With no neighbor,
-or an ambiguous one, the lowest `(peer_address, bgp_id)` among matching peers
-wins.
+`lookup::lookup` resolves one key against one `(context, afi-safi)` table of a
+`RouterRib`. The table is picked at compile time by a `LookupFamily` marker
+from `lookup::family` (e.g. `family::L3VpnIpv4Unicast`), which also fixes the
+key type (an address, plus the RD for L3VPN), the matched prefix type
+(`Ipv4Net`, `VpnPrefix<Ipv4Net>`, ...) and the route payload (`()` or
+`LabeledRouteExtra`). Views are consulted in `DEFAULT_VIEW_ORDER` (`loc-rib`
+first, then the adj-ribs; overridable per request), and the first view with a
+hit returns its active path, an owned clone of the RIB's `Route`, as a
+`Match`. On adj-rib views the optional neighbor address is resolved to its
+`PeerId`s via `RouterRib::resolve_peer`, and the LPM is taken per peer (the
+deepest prefix holding a path from that peer). With no neighbor, or an
+ambiguous one, the lowest `(peer_address, bgp_id)` among matching peers wins.
+See the module doc on [`src/lookup.rs`](src/lookup.rs) for an example.
 
 ## RIB views
 

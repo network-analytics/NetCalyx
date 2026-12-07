@@ -26,7 +26,9 @@ pub mod peers;
 pub mod types;
 
 pub use attrs::{AttrStore, RouteAttributes};
-pub use lookup::{DEFAULT_VIEW_ORDER, LookupRequest, LookupTarget, Match, lookup};
+pub use lookup::{
+    DEFAULT_VIEW_ORDER, LookupFamily, LookupRequest, Match, VpnPrefix, family, lookup,
+};
 pub use model::{AfiSafiRib, AfiSafiTable, PeerId, PeerTable, RibStore, RibTable, RouterRib};
 pub use types::{
     AfiSafiType, LabeledRouteExtra, RibContext, RibView, Srv6RouteExtra, TableId,
