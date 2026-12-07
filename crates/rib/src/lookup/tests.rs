@@ -562,7 +562,7 @@ fn loc_rib_empty_deepest_node_falls_back_to_a_shorter_loc_rib_prefix() {
 }
 
 #[test]
-fn no_neighbor_prefers_the_lowest_peer_even_if_it_only_holds_a_shorter_prefix() {
+fn no_neighbor_prefers_the_longest_prefix_over_the_lowest_peer() {
     let mut router = RouterRib::default();
     let low = peer_key(1, Ipv4Addr::new(192, 168, 0, 1));
     let high = peer_key(2, Ipv4Addr::new(192, 168, 0, 9));
@@ -585,8 +585,8 @@ fn no_neighbor_prefers_the_lowest_peer_even_if_it_only_holds_a_shorter_prefix() 
     router.insert_table(RibContext::Global, AfiSafiTable::Ipv4Unicast(rib));
 
     let m = lookup(&router, &v4_request()).unwrap();
-    assert_eq!(m.route.path_id, 16);
-    assert_eq!(m.peer, Some(low));
+    assert_eq!(m.route.path_id, 24);
+    assert_eq!(m.peer, Some(high));
 }
 
 #[test]
