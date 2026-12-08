@@ -102,7 +102,6 @@ pub struct AsPathSegment {
 pub(crate) trait SlicePool<T> {
     fn intern_slice(&mut self, slice: &[T]) -> Arc<[T]>;
     fn gc(&mut self);
-    #[cfg(test)]
     fn pool_len(&self) -> usize;
 }
 
@@ -169,7 +168,6 @@ where
         self.large_communities.gc();
     }
 
-    #[cfg(test)]
     pub(crate) fn pool_lens(&self) -> [usize; 6] {
         [
             self.as_path.pool_len(),
@@ -179,6 +177,10 @@ where
             self.ext_communities_ipv6.pool_len(),
             self.large_communities.pool_len(),
         ]
+    }
+
+    pub(crate) fn component_count(&self) -> usize {
+        self.pool_lens().iter().sum()
     }
 }
 
@@ -228,6 +230,10 @@ impl StrongAttrStore {
         self.attrs.len()
     }
 
+    pub(crate) fn component_count(&self) -> usize {
+        self.sub_pools.component_count()
+    }
+
     #[cfg(test)]
     fn as_path_pool_len(&self) -> usize {
         self.sub_pools.as_path.pool_len()
@@ -249,7 +255,6 @@ impl<T: Hash + Eq + Clone> SlicePool<T> for SliceInterner<T> {
         SliceInterner::gc(self);
     }
 
-    #[cfg(test)]
     fn pool_len(&self) -> usize {
         SliceInterner::pool_len(self)
     }

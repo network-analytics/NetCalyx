@@ -528,6 +528,24 @@ fn rib_store_default_is_empty() {
 }
 
 #[test]
+fn strong_interner_stats_count_both_levels_until_gc() {
+    use crate::{AttrInterner, InternerStats, RouteAttributes, StrongAttrStore};
+
+    let mut store = StrongAttrStore::default();
+    drop(store.intern(RouteAttributes {
+        communities: Some(Arc::from(vec![Box::from("65000:1")])),
+        ..Default::default()
+    }));
+    let expected = InternerStats {
+        attr_sets: 1,
+        attr_instances: 1,
+    };
+    assert_eq!(AttrInterner::stats(&store), expected);
+    AttrInterner::gc(&mut store);
+    assert_eq!(AttrInterner::stats(&store), InternerStats::default());
+}
+
+#[test]
 fn insert_table_derives_table_id_from_the_table_value() {
     let mut rib = RouterRib::default();
     let table_id = rib.insert_table(
