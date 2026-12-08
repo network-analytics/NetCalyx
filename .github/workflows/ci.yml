@@ -17,6 +17,11 @@ concurrency:
 
 env:
   RUSTFLAGS: -Dwarnings
+  # Faster CI builds: no debug info (smaller binaries, much faster linking on
+  # macOS) and no incremental artifacts (never reused from the cache anyway).
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
 
 jobs:
   fmt:
@@ -95,6 +100,8 @@ jobs:
     name: macOS
     runs-on: macos-latest
     timeout-minutes: 45
+    # macOS runners are often unavailable (capacity); only block on main/scheduled runs
+    continue-on-error: ${{ github.event_name == 'pull_request' }}
     env:
       TRYBUILD: overwrite
     steps:
