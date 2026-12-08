@@ -5,7 +5,7 @@ per-router, per-AFI-SAFI containers (`loc-rib` plus the four adj-ribs) with
 `Arc` copy-on-write down to the prefix, so a write after a snapshot publish
 only copies the one prefix it touches.
 
-Supported so far: the data model (`types`, `attrs`, `model`, `peers`) and LPM
+Supported so far: the data model (`types`, `attrs`, `interner`, `model`, `peers`) and LPM
 lookup (`lookup`). BMP ingestion will be a separate, later addition on top of
 this.
 
@@ -91,7 +91,7 @@ hit returns its active path, an owned clone of the RIB's `Route`, as a
 `PeerId`s via `RouterRib::resolve_peer`, and the LPM is taken per peer (the
 deepest prefix holding a path from that peer). With no neighbor, or an
 ambiguous one, the lowest `(peer_address, bgp_id)` among matching peers wins.
-See the module doc on [`src/lookup.rs`](src/lookup.rs) for an example.
+See the module doc on [`src/lookup.rs`](../src/lookup.rs) for an example.
 
 ## RIB views
 
