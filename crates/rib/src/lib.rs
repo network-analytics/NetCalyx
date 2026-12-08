@@ -26,8 +26,8 @@ pub mod model;
 pub mod peers;
 pub mod types;
 
-pub use attrs::{RouteAttributes, StrongAttrStore};
-pub use interner::{AttrInterner, InternerStats, WeakAttrStore};
+pub use attrs::RouteAttributes;
+pub use interner::{AttrInterner, InternerStats, StrongAttrStore, WeakAttrStore};
 pub use lookup::{
     DEFAULT_VIEW_ORDER, LookupFamily, LookupRequest, Match, VpnPrefix, family, lookup,
 };
