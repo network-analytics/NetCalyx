@@ -33,6 +33,18 @@ use crate::attrs::{AsPathSegment, AttrSubPools, RouteAttributes, SlicePool, Stro
 
 const MAX_POST_SWEEP_LOAD: (usize, usize) = (3, 4);
 
+/// Number of entries held by an interner's two deduplication levels.
+///
+/// Weak interners may still count entries whose values were dropped until the
+/// next sweep (`gc()` or pool growth).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct InternerStats {
+    /// Distinct whole attribute sets.
+    pub attr_sets: usize,
+    /// Distinct singular attribute instances (AS paths, communities, ...).
+    pub attr_instances: usize,
+}
+
 /// Deduplicates attributes without prescribing their retention policy.
 pub trait AttrInterner: Default {
     /// Whether this interner typically needs scheduled explicit sweeps.
@@ -42,6 +54,9 @@ pub trait AttrInterner: Default {
 
     /// Remove entries no longer owned by callers, if applicable.
     fn gc(&mut self);
+
+    /// Current pool sizes, for testing and observability.
+    fn stats(&self) -> InternerStats;
 }
 
 impl AttrInterner for StrongAttrStore {
@@ -53,6 +68,13 @@ impl AttrInterner for StrongAttrStore {
 
     fn gc(&mut self) {
         StrongAttrStore::gc(self);
+    }
+
+    fn stats(&self) -> InternerStats {
+        InternerStats {
+            attr_sets: self.unique_attrs(),
+            attr_instances: self.component_count(),
+        }
     }
 }
 
@@ -128,7 +150,6 @@ impl<T: Hash + Eq + Clone> SlicePool<T> for WeakPool<[T]> {
         WeakPool::gc(self);
     }
 
-    #[cfg(test)]
     fn pool_len(&self) -> usize {
         self.table.len()
     }
@@ -165,6 +186,13 @@ impl AttrInterner for WeakAttrStore {
     fn gc(&mut self) {
         self.attrs.gc();
         self.sub_pools.gc();
+    }
+
+    fn stats(&self) -> InternerStats {
+        InternerStats {
+            attr_sets: self.attrs.table.len(),
+            attr_instances: self.sub_pools.component_count(),
+        }
     }
 }
 
@@ -275,11 +303,19 @@ mod tests {
 
         assert_eq!(store.attrs.table.len(), 1);
         assert_eq!(store.sub_pools.pool_lens(), [1; 6]);
+        assert_eq!(
+            store.stats(),
+            InternerStats {
+                attr_sets: 1,
+                attr_instances: 6
+            }
+        );
 
         store.gc();
 
         assert!(store.attrs.table.is_empty());
         assert_eq!(store.sub_pools.pool_lens(), [0; 6]);
+        assert_eq!(store.stats(), InternerStats::default());
     }
 
     #[test]

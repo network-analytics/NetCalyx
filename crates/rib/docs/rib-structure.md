@@ -128,6 +128,10 @@ Both implementations deduplicate sub-components before whole attribute sets,
 and share one interner across the store's routers and views. Generic callers
 can use `I::NEEDS_SCHEDULED_GC` as a hint when choosing a GC policy.
 
+`AttrInterner::stats()` returns an `InternerStats` with the number of whole
+attribute sets (`attr_sets`) and singular attribute instances (`attr_instances`) currently
+pooled. For `WeakAttrStore` this includes dead entries not yet swept.
+
 `WeakAttrStore` does not own attribute values. They are dropped when the last
 route or retained snapshot releases its `Arc`. On an insertion miss into a
 full pool, that pool scans out dead weak entries; if it remains more than 75%
