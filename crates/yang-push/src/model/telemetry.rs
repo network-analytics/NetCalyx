@@ -46,7 +46,7 @@
 //!   information.
 use chrono::{DateTime, Utc};
 
-use crate::cache::storage::SubscriptionInfo;
+use crate::yang_schema::store::SubscriptionInfo;
 use netcalyx_netconf_proto::yang_push::identities::{ChangeType, Encoding, Transport};
 use netcalyx_netconf_proto::yang_push::subscription::YangPushModuleVersion;
 use netcalyx_netconf_proto::yang_push::types::{CentiSeconds, SubscriptionId};

@@ -91,7 +91,7 @@ small Debian based image. It works with Docker and Podman and builds for `linux/
 
 The image has no config of its own and opens no ports by itself. The listeners and publishers come from the
 mounted config. The collector runs as the unprivileged user `netcalyx` with `/var/lib/netcalyx` as its working
-directory. That is the only directory the user can write to, so point `cache_location` there or mount a volume
+directory. That is the only directory the user can write to, so point `yang_schema_store_path` there or mount a volume
 for it. The collector does not create the directory itself.
 
 To build both architectures at once, use `docker buildx build --platform linux/amd64,linux/arm64`. The foreign

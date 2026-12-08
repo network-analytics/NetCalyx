@@ -16,7 +16,7 @@
 
 //! OpenTelemetry metrics recorded by the validation actor.
 
-use crate::cache::storage::SubscriptionInfo;
+use crate::yang_schema::store::SubscriptionInfo;
 use crate::{
     OTL_YANG_PUSH_SUBSCRIPTION_ID_KEY, OTL_YANG_PUSH_SUBSCRIPTION_ROUTER_CONTENT_ID_KEY,
     OTL_YANG_PUSH_SUBSCRIPTION_TARGET_KEY,
@@ -56,15 +56,15 @@ pub(super) enum SkipReason {
     NoSubscriptionInfo,
 }
 
-// Attribute key for the `cache_lookups` counter.
-pub(super) const CACHE_LOOKUP_BY_KEY: &str = "by";
+// Attribute key for the `yang_schema_lookups` counter.
+pub(super) const YANG_SCHEMA_LOOKUP_BY_KEY: &str = "by";
 
-/// Attribute values for the `by` key on the `cache_lookups` counter.
+/// Attribute values for the `by` key on the `yang_schema_lookups` counter.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, strum_macros::VariantNames, strum_macros::IntoStaticStr,
 )]
 #[strum(serialize_all = "snake_case")]
-pub(super) enum CacheLookupBy {
+pub(super) enum YangSchemaLookupBy {
     SubscriptionInfo,
     SubscriptionId,
 }
@@ -75,7 +75,7 @@ pub struct ValidationStats {
     pub received: opentelemetry::metrics::Counter<u64>,
     pub decoded: opentelemetry::metrics::Counter<u64>,
     pub dropped: opentelemetry::metrics::Counter<u64>,
-    pub cache_lookups: opentelemetry::metrics::Counter<u64>,
+    pub yang_schema_lookups: opentelemetry::metrics::Counter<u64>,
     pub subscription_update_deferred: opentelemetry::metrics::Counter<u64>,
     pub buffered: opentelemetry::metrics::Gauge<u64>,
     pub buffer_drained: opentelemetry::metrics::Counter<u64>,
@@ -110,11 +110,11 @@ impl ValidationStats {
                 DropReason::VARIANTS.join(" | ")
             ))
             .build();
-        let cache_lookups = meter
-            .u64_counter("netcalyx.yang_push.validation.cache.lookups")
+        let yang_schema_lookups = meter
+            .u64_counter("netcalyx.yang_push.validation.yang_schema.lookups")
             .with_description(format!(
-                "Number of YANG schema cache lookups issued, tagged with by ({})",
-                CacheLookupBy::VARIANTS.join(" | ")
+                "Number of YANG schema lookups issued, tagged with by ({})",
+                YangSchemaLookupBy::VARIANTS.join(" | ")
             ))
             .build();
         let subscription_update_deferred = meter
@@ -151,7 +151,7 @@ impl ValidationStats {
         let yang_context_empty = meter
             .u64_counter("netcalyx.yang_push.validation.yang.context.empty")
             .with_description(
-                "Number of cache responses with no YANG library (schema loading from the router failed)",
+                "Number of YANG schema responses with no YANG library (schema loading from the router failed)",
             )
             .build();
         let validated = meter
@@ -195,7 +195,7 @@ impl ValidationStats {
             received,
             decoded,
             dropped,
-            cache_lookups,
+            yang_schema_lookups,
             subscription_update_deferred,
             buffered,
             buffer_drained,

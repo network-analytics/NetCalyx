@@ -22,7 +22,7 @@
 //! how to report the outcome of each operation.
 
 use crate::ContentId;
-use crate::cache::storage::SubscriptionInfo;
+use crate::yang_schema::store::SubscriptionInfo;
 use netcalyx_netconf_proto::yang_push::types::SubscriptionId;
 use netcalyx_udp_notif_service::UdpNotifRequest;
 use rustc_hash::FxHashMap;
@@ -34,27 +34,27 @@ use std::sync::Arc;
 /// Per-subscription state held by the [`PeerCache`].
 ///
 /// The combination of `schema_fetch_pending`, `yang_ctx`, and
-/// `cached_content_id` encodes the current schema-loading state:
+/// `stored_content_id` encodes the current schema-loading state:
 ///
-/// | `schema_fetch_pending` | `yang_ctx` | `cached_content_id` | Meaning |
+/// | `schema_fetch_pending` | `yang_ctx` | `stored_content_id` | Meaning |
 /// |------------------------|------------|---------------------|---------|
-/// | `true`  | `None`     | `None`     | Fetch in-flight — waiting for cache actor response |
+/// | `true`  | `None`     | `None`     | Fetch in-flight — waiting for YANG schema actor response |
 /// | `false` | `Some(..)` | `Some(..)` | Schema loaded, validation active |
 /// | `false` | `None`     | `Some(..)` | YANG library on disk but context creation failed, validation disabled ¹ |
 /// | `false` | `None`     | `None`     | No YANG library available, validation disabled ² |
 ///
-/// ¹ The cache actor returned a `YangLibraryReference` (files already
-/// on disk from a prior cache hit or NETCONF device fetch), but
+/// ¹ The YANG schema actor returned a `YangLibraryReference` (files already
+/// on disk from a prior store hit or NETCONF device fetch), but
 /// `Context::new_from_yang_library_file` failed — e.g. corrupt or missing
 /// schema files. Packets are forwarded unvalidated.
 ///
-/// ² The cache actor returned no `YangLibraryReference` — the NETCONF device
-/// fetch failed or timed out. Packets are forwarded unvalidated.
+/// ² The YANG schema actor returned no `YangLibraryReference` — the NETCONF
+/// device fetch failed or timed out. Packets are forwarded unvalidated.
 ///
 /// `schema_fetch_pending` is set to `true` when a `LookupBySubscriptionInfo`
 /// or `LookupBySubscriptionId` request is issued and cleared to `false` when
-/// the cache actor responds, regardless of whether a schema was found. While
-/// it is `true`, duplicate packets for the same subscription are buffered
+/// the YANG schema actor responds, regardless of whether a schema was found.
+/// While it is `true`, duplicate packets for the same subscription are buffered
 /// rather than forwarded unvalidated.
 ///
 /// At most one fetch is ever in-flight per subscription id: a
@@ -63,7 +63,7 @@ use std::sync::Arc;
 /// subscription generation.
 #[derive(Debug)]
 pub(super) struct CachedSubscription {
-    cached_content_id: Option<ContentId>,
+    stored_content_id: Option<ContentId>,
     subscription_info: SubscriptionInfo,
     yang_ctx: Option<yang5::context::Context>,
     buffered_packets: Vec<Arc<UdpNotifRequest>>,
@@ -73,7 +73,7 @@ pub(super) struct CachedSubscription {
 impl CachedSubscription {
     fn new(subscription_info: SubscriptionInfo) -> Self {
         Self {
-            cached_content_id: None,
+            stored_content_id: None,
             subscription_info,
             yang_ctx: None,
             buffered_packets: Vec::new(),
@@ -81,8 +81,8 @@ impl CachedSubscription {
         }
     }
 
-    pub const fn cached_content_id(&self) -> Option<&ContentId> {
-        self.cached_content_id.as_ref()
+    pub const fn stored_content_id(&self) -> Option<&ContentId> {
+        self.stored_content_id.as_ref()
     }
 
     pub const fn subscription_info(&self) -> &SubscriptionInfo {
@@ -98,7 +98,7 @@ impl CachedSubscription {
     }
 
     fn schema_state(&self) -> SchemaState {
-        if self.cached_content_id.is_none() && self.schema_fetch_pending {
+        if self.stored_content_id.is_none() && self.schema_fetch_pending {
             SchemaState::FetchPending
         } else {
             SchemaState::Resolved
@@ -143,11 +143,11 @@ impl CachedPeerSubscriptions {
 /// `SubscriptionInfo` (see the table on [`CachedSubscription`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SchemaState {
-    /// No entry for this exact subscription: a cache lookup is needed.
+    /// No entry for this exact subscription: a YANG schema lookup is needed.
     Untracked,
-    /// A cache lookup is in-flight and no schema is known yet.
+    /// A YANG schema lookup is in-flight and no schema is known yet.
     FetchPending,
-    /// The cache responded (with or without a usable schema).
+    /// The YANG schema actor responded (with or without a usable schema).
     Resolved,
 }
 
@@ -179,7 +179,7 @@ pub(super) struct Resolved {
     pub peer_subscriptions: usize,
 }
 
-/// Whether the peer and subscription ID in a schema-cache response
+/// Whether the peer and subscription ID in a YANG schema actor response
 /// are tracked in the validator's peer cache.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Tracking {
@@ -256,18 +256,18 @@ impl PeerCache {
             .map_or(SchemaState::Untracked, CachedSubscription::schema_state)
     }
 
-    /// Mark a cache lookup as in-flight for the subscription, creating its
-    /// entry if needed.
+    /// Mark a YANG schema lookup as in-flight for the subscription, creating
+    /// its entry if needed.
     pub fn mark_fetch_pending(&mut self, subscription_info: &SubscriptionInfo) {
         self.entry(subscription_info.clone()).schema_fetch_pending = true;
     }
 
     /// If the peer is tracked and the entry for this subscription id is
     /// missing or holds different subscription info, remove it so a new
-    /// cache lookup is issued. Drops the peer once it has no subscriptions.
-    /// Returns `true` if the subscription was considered changed.
-    /// Callers must not call this while a fetch is pending for the id (see
-    /// the deferral in `Validator::resolve_subscription_info`), so the
+    /// YANG schema lookup is issued. Drops the peer once it has no
+    /// subscriptions. Returns `true` if the subscription was considered
+    /// changed. Callers must not call this while a fetch is pending for the id
+    /// (see the deferral in `Validator::resolve_subscription_info`), so the
     /// removed entry's hold buffer is always empty.
     pub fn evict_if_changed(&mut self, subscription_info: &SubscriptionInfo) -> bool {
         let peer_ip = subscription_info.peer_ip();
@@ -323,12 +323,12 @@ impl PeerCache {
     pub fn resolve(
         &mut self,
         subscription_info: SubscriptionInfo,
-        cached_content_id: Option<ContentId>,
+        stored_content_id: Option<ContentId>,
         yang_ctx: Option<yang5::context::Context>,
     ) -> Option<Resolved> {
         let peer = self.peers.get_mut(&subscription_info.peer_ip())?;
         let subscription = peer.subscriptions.get_mut(&subscription_info.id())?;
-        subscription.cached_content_id = cached_content_id;
+        subscription.stored_content_id = stored_content_id;
         subscription.yang_ctx = yang_ctx;
         subscription.subscription_info = subscription_info;
         subscription.schema_fetch_pending = false;
@@ -412,7 +412,7 @@ impl PeerCache {
 /// and buffered packets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CachedSubscriptionSnapshot {
-    pub cached_content_id: Option<ContentId>,
+    pub stored_content_id: Option<ContentId>,
     pub subscription_info: SubscriptionInfo,
     pub buffered_packet_count: usize,
     pub schema_fetch_pending: bool,
@@ -422,7 +422,7 @@ pub struct CachedSubscriptionSnapshot {
 impl From<&CachedSubscription> for CachedSubscriptionSnapshot {
     fn from(cached_subscription: &CachedSubscription) -> Self {
         Self {
-            cached_content_id: cached_subscription.cached_content_id.clone(),
+            stored_content_id: cached_subscription.stored_content_id.clone(),
             subscription_info: cached_subscription.subscription_info.clone(),
             buffered_packet_count: cached_subscription.buffered_packets.len(),
             schema_fetch_pending: cached_subscription.schema_fetch_pending,

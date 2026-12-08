@@ -13,10 +13,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What the schema cache fetches from a device on a miss, and how a failing
-//! device is handled: the modules and subscription it resolves, the schemas
-//! it loads, the NETCONF RPCs and SSH sessions it uses, retries and
-//! timeouts. Every case goes through a cache lookup and is asserted on the
+//! What the YANG schema actor fetches from a device on a miss, and how a
+//! failing device is handled: the modules and subscription it resolves, the
+//! schemas it loads, the NETCONF RPCs and SSH sessions it uses, retries and
+//! timeouts. Every case goes through a lookup and is asserted on the
 //! response and on what reached the fake device.
 
 use crate::common::*;
@@ -25,8 +25,8 @@ use crate::fake_device::{
     ietf_interfaces_schemas,
 };
 use crate::harness::{
-    Cache, CacheConfig, CacheResponse, CentiSeconds, Encoding, SubscriptionInfo, UpdateTrigger,
-    YangPushModuleVersion, assert_miss, hit, schema_names,
+    CentiSeconds, Encoding, SubscriptionInfo, UpdateTrigger, YangPushModuleVersion,
+    YangSchemaActor, YangSchemaActorConfig, YangSchemaResponse, assert_miss, hit, schema_names,
 };
 use netcalyx_udp_notif_pkt::notification::Target;
 use std::collections::BTreeSet;
@@ -75,12 +75,12 @@ fn resolved(name: &str, revision: &str) -> (String, Option<String>) {
     (name.to_string(), Some(revision.to_string()))
 }
 
-/// Look subscription `id` up by id on a fresh cache, then wait until the
-/// device saw every session end. `dir` must outlive the response.
-async fn fetch_by_id(server: &SshFakeDevice, dir: &Path, id: u32) -> CacheResponse {
-    let cache = Cache::for_server(server, dir);
-    let response = cache.by_id(LOCALHOST, id).await;
-    cache.shutdown().await;
+/// Look subscription `id` up by id on a fresh YANG schema actor, then wait
+/// until the device saw every session end. `dir` must outlive the response.
+async fn fetch_by_id(server: &SshFakeDevice, dir: &Path, id: u32) -> YangSchemaResponse {
+    let yang_schema_actor = YangSchemaActor::for_server(server, dir);
+    let response = yang_schema_actor.by_id(LOCALHOST, id).await;
+    yang_schema_actor.shutdown().await;
     settle(server).await;
     response
 }
@@ -90,16 +90,16 @@ async fn fetch_by_info(
     server: &SshFakeDevice,
     dir: &Path,
     info: &SubscriptionInfo,
-) -> CacheResponse {
-    let cache = Cache::for_server(server, dir);
-    let response = cache.by_info(info).await;
-    cache.shutdown().await;
+) -> YangSchemaResponse {
+    let yang_schema_actor = YangSchemaActor::for_server(server, dir);
+    let response = yang_schema_actor.by_info(info).await;
+    yang_schema_actor.shutdown().await;
     settle(server).await;
     response
 }
 
 /// Assert `response` is the miss of a by-id lookup of `id`.
-fn assert_by_id_miss(response: &CacheResponse, id: u32) {
+fn assert_by_id_miss(response: &YangSchemaResponse, id: u32) {
     assert_miss(response);
     assert_eq!(
         response.subscription_info(),
@@ -130,7 +130,7 @@ async fn by_info_loads_target_closure_over_one_session() {
         "the request key is kept"
     );
     assert_eq!(schema_names(&response), closure());
-    // The cached library is a fingerprint of the loaded modules, not the
+    // The stored library is a fingerprint of the loaded modules, not the
     // router's content-id.
     let content_id = hit(&response);
     assert_ne!(content_id, ROUTER_CONTENT_ID);
@@ -138,7 +138,7 @@ async fn by_info_loads_target_closure_over_one_session() {
     for name in INTERFACES_CLOSURE {
         assert!(
             lib.find_module(name).is_some() || lib.find_import_module(name).is_some(),
-            "{name} missing from the cached library"
+            "{name} missing from the stored library"
         );
     }
 
@@ -162,15 +162,19 @@ async fn oneshot_and_streaming_lookups_fetch_the_same_library() {
     let streaming = fetch_by_info(&server, streaming_dir.path(), &info).await;
 
     let oneshot_dir = tempfile::tempdir().unwrap();
-    let cache = Cache::for_server(&server, oneshot_dir.path());
-    let oneshot = cache.by_info_oneshot(&info).await.answer().await;
+    let yang_schema_actor = YangSchemaActor::for_server(&server, oneshot_dir.path());
+    let oneshot = yang_schema_actor
+        .by_info_oneshot(&info)
+        .await
+        .answer()
+        .await;
     assert_eq!(oneshot.subscription_info(), &info);
     assert_eq!(hit(&oneshot), hit(&streaming));
     assert_eq!(
         oneshot.yang_lib_ref().unwrap().load_schemas().unwrap(),
         streaming.yang_lib_ref().unwrap().load_schemas().unwrap()
     );
-    cache.shutdown().await;
+    yang_schema_actor.shutdown().await;
     settle(&server).await;
     assert_eq!(server.stats().connections(), 2);
 }
@@ -198,8 +202,8 @@ async fn by_info_does_not_duplicate_subscribed_notifications() {
 // `ietf-subscribed-notifications`, and their imports and augmentations. It
 // is a bug because every YANG-Push notification is wrapped in that envelope:
 // for a device that reports only its target modules in `module-version` (the
-// normal case), the cached schema cannot describe any of its notifications.
-// Once fixed: assert the envelope modules are part of the cached library.
+// normal case), the stored schema cannot describe any of its notifications.
+// Once fixed: assert the envelope modules are part of the stored library.
 #[tokio::test]
 async fn characterization_envelope_modules_are_not_loaded() {
     let server = spawn(interfaces_device(&[])).await;
@@ -231,31 +235,31 @@ async fn characterization_envelope_modules_are_not_loaded() {
 async fn by_info_connects_to_the_subscription_peer_not_the_session_peer() {
     let server = spawn(interfaces_device(&[])).await;
     let dir = tempfile::tempdir().unwrap();
-    let cache = Cache::for_server(&server, dir.path());
+    let yang_schema_actor = YangSchemaActor::for_server(&server, dir.path());
     let info = interfaces_subscription_info(LOCALHOST, 1);
     // The UDP-Notif session claims a different (unreachable) exporter.
-    let rx = cache
+    let rx = yang_schema_actor
         .by_info_pending(&info, session("192.0.2.1".parse().unwrap()))
         .await;
     hit(&rx.answer().await);
     settle(&server).await;
     assert_eq!(server.stats().connections(), 1);
-    cache.shutdown().await;
+    yang_schema_actor.shutdown().await;
 }
 
 #[tokio::test]
 async fn later_fetches_reuse_already_loaded_schemas() {
-    // A second subscription with the same modules is a different cache key,
+    // A second subscription with the same modules is a different lookup key,
     // so the device is contacted again, but no schema is downloaded twice.
     let server = spawn(interfaces_device(&[])).await;
     let dir = tempfile::tempdir().unwrap();
-    let cache = Cache::for_server(&server, dir.path());
-    let first = cache
+    let yang_schema_actor = YangSchemaActor::for_server(&server, dir.path());
+    let first = yang_schema_actor
         .by_info(&interfaces_subscription_info(LOCALHOST, 1))
         .await;
     settle(&server).await;
     server.device().reset_log();
-    let second = cache
+    let second = yang_schema_actor
         .by_info(&interfaces_subscription_info(LOCALHOST, 2))
         .await;
     settle(&server).await;
@@ -265,7 +269,7 @@ async fn later_fetches_reuse_already_loaded_schemas() {
         server.device().kinds(),
         vec![RpcKind::GetYangLibrary, RpcKind::CloseSession]
     );
-    cache.shutdown().await;
+    yang_schema_actor.shutdown().await;
 }
 
 #[tokio::test]
@@ -275,14 +279,14 @@ async fn concurrent_fetches_download_each_schema_once() {
     let (device, gate) = hold_library(interfaces_device(&[]));
     let server = spawn(device).await;
     let dir = tempfile::tempdir().unwrap();
-    let cache = Cache::for_server(&server, dir.path());
-    let rx_a = cache
+    let yang_schema_actor = YangSchemaActor::for_server(&server, dir.path());
+    let rx_a = yang_schema_actor
         .by_info_pending(
             &interfaces_subscription_info(LOCALHOST, 1),
             session(LOCALHOST),
         )
         .await;
-    let rx_b = cache
+    let rx_b = yang_schema_actor
         .by_info_pending(
             &interfaces_subscription_info(LOCALHOST, 2),
             session(LOCALHOST),
@@ -308,7 +312,7 @@ async fn concurrent_fetches_download_each_schema_once() {
     let requests = server.device().schema_requests();
     assert_eq!(requests.len(), INTERFACES_CLOSURE.len(), "{requests:?}");
     assert_eq!(requested(&server), closure());
-    cache.shutdown().await;
+    yang_schema_actor.shutdown().await;
 }
 
 // ---------------------------------------------------------------------------
@@ -321,7 +325,7 @@ async fn by_id_builds_the_same_info_as_subscription_started() {
     let dir = tempfile::tempdir().unwrap();
     let response = fetch_by_id(&server, dir.path(), 1).await;
     // This equality is what lets a by-id fetch and a subscription-started
-    // lookup share one cache entry.
+    // lookup share one store entry.
     assert_eq!(
         response.subscription_info(),
         &interfaces_subscription_info(LOCALHOST, 1)
@@ -599,14 +603,14 @@ async fn by_id_builds_the_subscription_started_info_for_other_shapes() {
     expected.purpose = None;
 
     let dir = tempfile::tempdir().unwrap();
-    let cache = Cache::for_server(&server, dir.path());
-    let by_id = cache.by_id(LOCALHOST, 2).await;
+    let yang_schema_actor = YangSchemaActor::for_server(&server, dir.path());
+    let by_id = yang_schema_actor.by_id(LOCALHOST, 2).await;
     assert_eq!(by_id.subscription_info(), &expected);
     let content_id = hit(&by_id);
-    assert_eq!(hit(&cache.by_info(&expected).await), content_id);
+    assert_eq!(hit(&yang_schema_actor.by_info(&expected).await), content_id);
     settle(&server).await;
     assert_eq!(server.stats().connections(), 1);
-    cache.shutdown().await;
+    yang_schema_actor.shutdown().await;
 }
 
 #[tokio::test]
@@ -654,14 +658,14 @@ async fn characterization_wrong_key_is_retried_like_a_transient_failure() {
     // `max_retries` times.
     let server = spawn(interfaces_device(&[1])).await;
     let dir = tempfile::tempdir().unwrap();
-    let cache = Cache::start(
-        &CacheConfig::new(server.local_addr().port())
+    let yang_schema_actor = YangSchemaActor::start(
+        &YangSchemaActorConfig::new(server.local_addr().port())
             .key_seed(KEY_SEED + 1)
             .max_retries(2),
         dir.path(),
     );
     let info = interfaces_subscription_info(LOCALHOST, 1);
-    let response = cache.by_info(&info).await;
+    let response = yang_schema_actor.by_info(&info).await;
     assert_miss(&response);
     assert_eq!(response.subscription_info(), &info);
     // max_retries = 2: three attempts in total.
@@ -669,7 +673,7 @@ async fn characterization_wrong_key_is_retried_like_a_transient_failure() {
     assert_eq!(server.stats().auth_success(), 0);
     assert!(server.stats().auth_rejected() >= 3);
     assert_eq!(server.device().sessions().opened, 0);
-    cache.shutdown().await;
+    yang_schema_actor.shutdown().await;
 }
 
 #[tokio::test]
@@ -677,17 +681,17 @@ async fn silent_device_hits_the_connect_timeout_on_every_attempt() {
     let device = interfaces_device(&[1]).with_silent_hello();
     let server = spawn(device).await;
     let dir = tempfile::tempdir().unwrap();
-    let cache = Cache::start(
-        &CacheConfig::new(server.local_addr().port())
+    let yang_schema_actor = YangSchemaActor::start(
+        &YangSchemaActorConfig::new(server.local_addr().port())
             .connect_timeout(Duration::from_millis(300))
             .max_retries(1),
         dir.path(),
     );
     let started = std::time::Instant::now();
-    assert_by_id_miss(&cache.by_id(LOCALHOST, 1).await, 1);
+    assert_by_id_miss(&yang_schema_actor.by_id(LOCALHOST, 1).await, 1);
     assert!(started.elapsed() >= Duration::from_millis(600));
     assert_eq!(server.stats().connections(), 2);
-    cache.shutdown().await;
+    yang_schema_actor.shutdown().await;
 }
 
 #[tokio::test]
@@ -699,11 +703,11 @@ async fn transient_failure_is_retried_on_a_new_session() {
     ));
     let server = spawn(device).await;
     let dir = tempfile::tempdir().unwrap();
-    let cache = Cache::start(
-        &CacheConfig::new(server.local_addr().port()).max_retries(1),
+    let yang_schema_actor = YangSchemaActor::start(
+        &YangSchemaActorConfig::new(server.local_addr().port()).max_retries(1),
         dir.path(),
     );
-    let response = cache.by_id(LOCALHOST, 1).await;
+    let response = yang_schema_actor.by_id(LOCALHOST, 1).await;
     hit(&response);
     assert_eq!(
         response.subscription_info(),
@@ -712,7 +716,7 @@ async fn transient_failure_is_retried_on_a_new_session() {
     settle(&server).await;
     assert_eq!(server.stats().connections(), 2);
     assert_eq!(server.device().count(&RpcMatcher::GetSubscription), 2);
-    cache.shutdown().await;
+    yang_schema_actor.shutdown().await;
 }
 
 #[tokio::test]
@@ -726,19 +730,19 @@ async fn every_attempt_failing_is_a_miss_after_all_retries() {
     ));
     let server = spawn(device).await;
     let dir = tempfile::tempdir().unwrap();
-    let cache = Cache::start(
-        &CacheConfig::new(server.local_addr().port()).max_retries(3),
+    let yang_schema_actor = YangSchemaActor::start(
+        &YangSchemaActorConfig::new(server.local_addr().port()).max_retries(3),
         dir.path(),
     );
     assert_miss(
-        &cache
+        &yang_schema_actor
             .by_info(&interfaces_subscription_info(LOCALHOST, 1))
             .await,
     );
     settle(&server).await;
     assert_eq!(server.stats().connections(), 4);
     assert_eq!(server.device().count(&RpcMatcher::GetYangLibrary), 4);
-    cache.shutdown().await;
+    yang_schema_actor.shutdown().await;
 }
 
 #[tokio::test]
@@ -752,19 +756,19 @@ async fn hung_device_is_dropped_after_the_ssh_inactivity_timeout() {
     let server = spawn(device).await;
     let dir = tempfile::tempdir().unwrap();
     let inactivity = SHORT_TIMEOUT;
-    let cache = Cache::start(
-        &CacheConfig::new(server.local_addr().port()).inactivity_timeout(inactivity),
+    let yang_schema_actor = YangSchemaActor::start(
+        &YangSchemaActorConfig::new(server.local_addr().port()).inactivity_timeout(inactivity),
         dir.path(),
     );
     let started = std::time::Instant::now();
     assert_miss(
-        &cache
+        &yang_schema_actor
             .by_info(&interfaces_subscription_info(LOCALHOST, 1))
             .await,
     );
     assert!(started.elapsed() >= inactivity, "{:?}", started.elapsed());
     settle(&server).await;
-    cache.shutdown().await;
+    yang_schema_actor.shutdown().await;
 }
 
 #[tokio::test]
@@ -790,11 +794,11 @@ async fn disconnect_while_loading_schemas_is_retried_on_a_new_session() {
     ));
     let server = spawn(device).await;
     let dir = tempfile::tempdir().unwrap();
-    let cache = Cache::start(
-        &CacheConfig::new(server.local_addr().port()).max_retries(1),
+    let yang_schema_actor = YangSchemaActor::start(
+        &YangSchemaActorConfig::new(server.local_addr().port()).max_retries(1),
         dir.path(),
     );
-    let response = cache
+    let response = yang_schema_actor
         .by_info(&interfaces_subscription_info(LOCALHOST, 1))
         .await;
     hit(&response);
@@ -811,7 +815,7 @@ async fn disconnect_while_loading_schemas_is_retried_on_a_new_session() {
             .count(&RpcMatcher::GetSchemaNamed("ietf-ip".into())),
         2
     );
-    cache.shutdown().await;
+    yang_schema_actor.shutdown().await;
 }
 
 #[tokio::test]
@@ -826,14 +830,14 @@ async fn concurrent_fetch_recovers_when_the_shared_schema_download_fails() {
     )));
     let server = spawn(device).await;
     let dir = tempfile::tempdir().unwrap();
-    let cache = Cache::for_server(&server, dir.path());
-    let rx_a = cache
+    let yang_schema_actor = YangSchemaActor::for_server(&server, dir.path());
+    let rx_a = yang_schema_actor
         .by_info_pending(
             &interfaces_subscription_info(LOCALHOST, 1),
             session(LOCALHOST),
         )
         .await;
-    let rx_b = cache
+    let rx_b = yang_schema_actor
         .by_info_pending(
             &interfaces_subscription_info(LOCALHOST, 2),
             session(LOCALHOST),
@@ -853,7 +857,7 @@ async fn concurrent_fetch_recovers_when_the_shared_schema_download_fails() {
             .count(&RpcMatcher::GetSchemaNamed("ietf-ip".into())),
         2
     );
-    cache.shutdown().await;
+    yang_schema_actor.shutdown().await;
 }
 
 #[tokio::test]
@@ -872,11 +876,11 @@ async fn close_session_failures_do_not_fail_the_fetch() {
             .with_fault(FaultRule::always(RpcMatcher::CloseSession, fault.clone()));
         let server = spawn(device).await;
         let dir = tempfile::tempdir().unwrap();
-        let cache = Cache::start(
-            &CacheConfig::new(server.local_addr().port()).connect_timeout(SHORT_TIMEOUT),
+        let yang_schema_actor = YangSchemaActor::start(
+            &YangSchemaActorConfig::new(server.local_addr().port()).connect_timeout(SHORT_TIMEOUT),
             dir.path(),
         );
-        let response = cache
+        let response = yang_schema_actor
             .by_info(&interfaces_subscription_info(LOCALHOST, 1))
             .await;
         assert!(response.yang_lib_ref().is_some(), "{fault:?}: {response:?}");
@@ -887,7 +891,7 @@ async fn close_session_failures_do_not_fail_the_fetch() {
             1,
             "{fault:?}"
         );
-        cache.shutdown().await;
+        yang_schema_actor.shutdown().await;
     }
 }
 
@@ -897,7 +901,7 @@ async fn close_session_failures_do_not_fail_the_fetch() {
 
 #[tokio::test]
 async fn stored_schemas_are_identical_to_what_the_device_sent() {
-    // Every schema crosses the wire XML-escaped; the cached text must be
+    // Every schema crosses the wire XML-escaped; the stored text must be
     // byte-for-byte what the device holds.
     let server = spawn(interfaces_device(&[])).await;
     let dir = tempfile::tempdir().unwrap();
