@@ -21,7 +21,8 @@
 //! # Exports and Definitions
 //!
 //! ## Submodules
-//! - [cache]: Expected to define and handle caching mechanisms for the system.
+//! - [yang_schema]: Stores YANG libraries and fetches missing ones from
+//!   devices, behind an actor.
 //! - [model]: Contains the data models or structures used IETF Telemetry
 //!   Message.
 //! - [validation]: Implements validation mechanisms for YANG-Push messages.
@@ -30,9 +31,9 @@
 //! - `ContentId`: A `String` type alias representing the identifier for content
 //!   within the notification system.
 
-pub mod cache;
 pub mod model;
 pub mod validation;
+pub mod yang_schema;
 
 /// A String type alias representing the Content ID in YANG Library
 /// [RFC8525](https://datatracker.ietf.org/doc/html/rfc8525).
@@ -43,5 +44,5 @@ pub const OTL_YANG_PUSH_SUBSCRIPTION_TARGET_KEY: &str =
     "netcalyx.udp.notif.yang.push.subscription.target";
 pub const OTL_YANG_PUSH_SUBSCRIPTION_ROUTER_CONTENT_ID_KEY: &str =
     "netcalyx.udp.notif.yang.push.subscription.router_content_id";
-pub const OTL_YANG_PUSH_CACHED_CONTENT_ID_KEY: &str =
-    "netcalyx.udp.notif.yang.push.subscription.cached_content_id";
+pub const OTL_YANG_PUSH_STORED_CONTENT_ID_KEY: &str =
+    "netcalyx.udp.notif.yang.push.subscription.stored_content_id";

@@ -104,9 +104,9 @@ udp_notif:
   #    - address: '[::1]:2713'
   #      workers: 2
 
-  # Directory where YANG libraries fetched from devices are cached.
+  # Directory where the YANG schema store persists YANG libraries fetched from devices.
   # It must exist and be writable, the collector does not create it.
-  cache_location: /tmp/netcalyx-udpnotif-cache
+  yang_schema_store_path: /tmp/netcalyx-yang-schema-store
 
   # NETCONF client used to fetch the YANG library from each device.
   netconf:

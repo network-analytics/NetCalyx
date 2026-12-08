@@ -72,7 +72,7 @@ RUN apt-get update \
 COPY --from=builder /src/target/release/netcalyx-collector /usr/bin/netcalyx-collector
 COPY --from=builder /src/LICENSE /src/NOTICE /usr/share/doc/netcalyx-collector/
 USER netcalyx
-# The only directory the netcalyx user can write to. Point cache_location
+# The only directory the netcalyx user can write to. Point yang_schema_store_path
 # here or mount a volume for it; the collector does not create it.
 WORKDIR /var/lib/netcalyx
 # The collector only handles SIGINT for graceful shutdown,

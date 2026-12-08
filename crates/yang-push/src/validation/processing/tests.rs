@@ -13,11 +13,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{CacheLookup, PacketOutcome, Validator};
+use super::{PacketOutcome, Validator, YangSchemaLookup};
 use crate::ContentId;
-use crate::cache::storage::SubscriptionInfo;
 use crate::validation::stats::ValidationStats;
 use crate::validation::subscription::tests::load_test_yang_ctx;
+use crate::yang_schema::store::SubscriptionInfo;
 use bytes::Bytes;
 use netcalyx_udp_notif_pkt::raw::{MediaType, UdpNotifPacket};
 use netcalyx_udp_notif_service::{SessionInfo, UdpNotifRequest};
@@ -111,8 +111,9 @@ fn push_update(subscription_id: u32, enabled_key: &str) -> serde_json::Value {
 /// Require a lookup by subscription info and extract its subscription info.
 fn expect_lookup_by_info(outcome: PacketOutcome) -> SubscriptionInfo {
     match outcome {
-        PacketOutcome::CacheLookup(CacheLookup::BySubscriptionInfo {
-            subscription_info, ..
+        PacketOutcome::YangSchemaLookup(YangSchemaLookup::BySubscriptionInfo {
+            subscription_info,
+            ..
         }) => *subscription_info,
         other => panic!("expected lookup by subscription info, got {other:?}"),
     }
@@ -141,7 +142,7 @@ fn drain_pending(validator: &mut Validator) -> Vec<PacketOutcome> {
 }
 
 /// Load a schema for subscription 1 through a SubscriptionStarted, as the
-/// actor would once the cache responds.
+/// actor would once the YANG schema actor responds.
 fn load_schema(validator: &mut Validator) -> SubscriptionInfo {
     let subscription_info = expect_lookup_by_info(
         validator.process_packet(request(1, &subscription_started(1, "c1")), false),
@@ -180,7 +181,7 @@ fn test_validator_subscription_started_buffered_until_schema_loaded() {
     assert_eq!(outcomes.len(), 1);
     let notification = expect_forward(outcomes.remove(0));
     assert_eq!(
-        notification.cached_content_id.as_deref(),
+        notification.stored_content_id.as_deref(),
         Some(TEST_CONTENT_ID)
     );
     assert_eq!(notification.packet.message_id(), 1);
@@ -195,7 +196,7 @@ fn test_validator_validates_against_loaded_schema() {
 
     let valid =
         expect_forward(validator.process_packet(request(2, &push_update(1, "enabled")), false));
-    assert_eq!(valid.cached_content_id.as_deref(), Some(TEST_CONTENT_ID));
+    assert_eq!(valid.stored_content_id.as_deref(), Some(TEST_CONTENT_ID));
 
     let invalid = validator.process_packet(request(3, &push_update(1, "enabelled")), false);
     assert!(
@@ -211,8 +212,9 @@ fn test_validator_validates_against_loaded_schema() {
 fn test_validator_unknown_subscription_single_lookup_then_unvalidated() {
     let mut validator = new_validator(100, 100);
     match validator.process_packet(request(1, &push_update(7, "enabled")), false) {
-        PacketOutcome::CacheLookup(CacheLookup::BySubscriptionId {
-            subscription_id, ..
+        PacketOutcome::YangSchemaLookup(YangSchemaLookup::BySubscriptionId {
+            subscription_id,
+            ..
         }) => assert_eq!(subscription_id, 7),
         other => panic!("expected lookup by subscription id, got {other:?}"),
     }
@@ -226,7 +228,7 @@ fn test_validator_unknown_subscription_single_lookup_then_unvalidated() {
         .into_iter()
         .map(|o| {
             let n = expect_forward(o);
-            assert!(n.cached_content_id.is_none());
+            assert!(n.stored_content_id.is_none());
             n.packet.message_id()
         })
         .collect();
@@ -255,7 +257,7 @@ fn test_validator_subscription_buffer_limit() {
     let mut validator = new_validator(100, 1);
     let first = validator.process_packet(request(1, &push_update(1, "enabled")), false);
     assert!(
-        matches!(first, PacketOutcome::CacheLookup(_)),
+        matches!(first, PacketOutcome::YangSchemaLookup(_)),
         "got {first:?}"
     );
     let second = validator.process_packet(request(2, &push_update(1, "enabled")), false);
@@ -273,7 +275,7 @@ fn test_validator_peer_buffer_limit() {
             false,
         );
         assert!(
-            matches!(outcome, PacketOutcome::CacheLookup(_)),
+            matches!(outcome, PacketOutcome::YangSchemaLookup(_)),
             "got {outcome:?}"
         );
     }

@@ -38,12 +38,12 @@ use netcalyx_netconf_proto::yang_module_cache::YangModuleCache;
 use netcalyx_udp_notif_pkt::raw::MediaType;
 use netcalyx_udp_notif_service::UdpNotifRequest;
 use netcalyx_udp_notif_service::supervisor::UdpNotifSupervisorHandle;
-use netcalyx_yang_push::cache::actor::CacheActorHandle;
-use netcalyx_yang_push::cache::fetcher::{NetconfYangLibraryFetcher, RetryConfig};
 use netcalyx_yang_push::model::telemetry::{
     CollectorInfo, DataCollectionManifest, Platform, SystemInfo, SystemState,
 };
 use netcalyx_yang_push::validation::ValidationActorHandle;
+use netcalyx_yang_push::yang_schema::actor::YangSchemaActorHandle;
+use netcalyx_yang_push::yang_schema::fetcher::{NetconfYangLibraryFetcher, RetryConfig};
 use shadow_rs::shadow;
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -559,13 +559,13 @@ pub async fn init_udp_notif_collection(
     let mut kafka_json_handles = Vec::new();
     let mut kafka_yang_handles = Vec::new();
 
-    // Only one schema cache is needed for all publishers
-    let cache_location: PathBuf = udp_notif_config.cache_location.into();
+    // Only one YANG schema actor is needed for all publishers
+    let yang_schema_store_path: PathBuf = udp_notif_config.yang_schema_store_path.into();
     let global_module_cache = YangModuleCache::new();
     let netconf_fetcher = netconf_fetcher(&udp_notif_config.netconf, global_module_cache.clone())?;
-    let (_schema_join, schema_handle) = CacheActorHandle::new(
+    let (_schema_join, schema_handle) = YangSchemaActorHandle::new(
         10000,
-        either::Right(cache_location),
+        either::Right(yang_schema_store_path),
         netconf_fetcher,
         Duration::from_mins(5),
         global_module_cache,

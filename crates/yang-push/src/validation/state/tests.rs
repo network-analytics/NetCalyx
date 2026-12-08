@@ -15,7 +15,7 @@
 
 use super::{BufferError, ClearCacheReport, PeerCache, PeerCacheError, SchemaState, Tracking};
 use crate::ContentId;
-use crate::cache::storage::SubscriptionInfo;
+use crate::yang_schema::store::SubscriptionInfo;
 use bytes::Bytes;
 use netcalyx_udp_notif_pkt::notification::Target;
 use netcalyx_udp_notif_pkt::raw::{MediaType, UdpNotifPacket};
@@ -162,12 +162,12 @@ fn test_resolve_drains_buffer() {
     assert_eq!(resolved.peer_subscriptions, 2);
     assert_eq!(cache.peer_buffered(PEER_IP), 1);
     let cached = cache.get(PEER_IP, 1).unwrap();
-    assert_eq!(cached.cached_content_id().map(|c| c.as_str()), Some("x"));
+    assert_eq!(cached.stored_content_id().map(|c| c.as_str()), Some("x"));
     assert!(cached.yang_ctx().is_none());
 }
 
-/// The cache response's subscription info replaces the stored one (e.g. an
-/// empty placeholder created by a lookup by id).
+/// The YANG schema response's subscription info replaces the stored one (e.g.
+/// an empty placeholder created by a lookup by id).
 #[test]
 fn test_resolve_replaces_subscription_info() {
     let mut cache = PeerCache::new(10, 10);

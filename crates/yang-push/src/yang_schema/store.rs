@@ -14,24 +14,24 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! YANG Library Cache Module
+//! YANG Library Store Module
 //!
-//! This module provides functionality for caching and managing YANG library
+//! This module provides functionality for storing and managing YANG library
 //! references and their associated schemas for YANG-Push collectors.
 //!
 //! # Overview
 //!
-//! The YANG Library Cache is designed to:
+//! The YANG Library Store is designed to:
 //! - Store and retrieve YANG library references indexed by content ID
 //! - Associate YANG libraries with subscription information (peer address,
 //!   Target filters, module sets)
 //! - Persist YANG libraries and schemas to disk for durability
-//! - Load cached YANG libraries from disk on startup
+//! - Load stored YANG libraries from disk on startup
 //! - Support multiple subscriptions referencing the same YANG library.
 //!
 //! # Key Components
 //!
-//! - [`YangLibraryCache`]: The main cache structure that manages YANG library
+//! - [`YangLibraryStore`]: The main store structure that manages YANG library
 //!   references, providing both in-memory indexing and persistent disk storage.
 //!
 //! - [`YangLibraryReference`]: A reference to a YANG Library stored on disk,
@@ -43,10 +43,10 @@
 //!
 //! # Storage Layout
 //!
-//! The cache persists data to disk in a structured directory hierarchy:
+//! The store persists data to disk in a structured directory hierarchy:
 //!
 //! ```text
-//! <cache_root_path>/
+//! <root_path>/
 //!   ├── <content-id-1>/
 //!   │   ├── yang-lib.xml           # Serialized YANG library
 //!   │   ├── subscriptions-info.json # Subscriptions metadata
@@ -59,7 +59,7 @@
 //!
 //! # Error Handling
 //!
-//! The module defines [`YangLibraryCacheError`] to handle various failure
+//! The module defines [`YangLibraryStoreError`] to handle various failure
 //! modes:
 //! - Missing or invalid YANG library paths
 //! - Duplicate content IDs
@@ -72,23 +72,23 @@
 //! ```rust,ignore
 //! use std::path::PathBuf;
 //!
-//! // Create a new cache
-//! let mut cache = YangLibraryCache::new(PathBuf::from("/path/to/schemas"));
+//! // Create a new store
+//! let mut store = YangLibraryStore::new(PathBuf::from("/path/to/schemas"));
 //!
-//! // Or load existing cache from disk
-//! let mut cache = YangLibraryCache::from_disk(PathBuf::from("/path/to/schemas"))?;
+//! // Or load existing store from disk
+//! let mut store = YangLibraryStore::from_disk(PathBuf::from("/path/to/schemas"))?;
 //!
 //! // Store a YANG library with subscription info, or append the subscription info to the existing one
 //! // if the YANG library already exists and is identical.
-//! let yang_lib_ref = cache.put_yang_library(subscription_info, yang_lib, schemas)?;
+//! let yang_lib_ref = store.put_yang_library(subscription_info, yang_lib, schemas)?;
 //!
 //! // Retrieve by subscription info
-//! if let Some(yang_lib_ref) = cache.get_by_subscription_info(&subscription_info) {
+//! if let Some(yang_lib_ref) = store.get_by_subscription_info(&subscription_info) {
 //!     let schemas = yang_lib_ref.load_schemas()?;
 //! }
 //!
 //! // Retrieve by content ID
-//! if let Some(yang_lib_ref) = cache.get_by_content_id(&content_id) {
+//! if let Some(yang_lib_ref) = store.get_by_content_id(&content_id) {
 //!     let yang_library = yang_lib_ref.yang_library()?;
 //! }
 //! ```
@@ -126,12 +126,12 @@ const YANG_LIBRARY_FILE_NAME: &str = "yang-lib.xml";
 // default file names for the subscription info file
 const SUBSCRIPTIONS_INFO_FILE_NAME: &str = "subscriptions-info.json";
 
-/// Error types for YANG Library Cache operations.
+/// Error types for YANG Library Store operations.
 ///
-/// This enum captures all the ways that YANG library cache operations can fail,
+/// This enum captures all the ways that YANG library store operations can fail,
 /// including file system errors, parsing errors, and validation errors.
 #[derive(Debug, strum_macros::Display)]
-pub enum YangLibraryCacheError {
+pub enum YangLibraryStoreError {
     #[strum(to_string = "yang library is not found at path '{0:?}'")]
     YangLibraryPathNotFound(PathBuf),
 
@@ -191,49 +191,49 @@ pub enum YangLibraryCacheError {
     InvalidSubscriptionTarget(Box<str>),
 }
 
-impl std::error::Error for YangLibraryCacheError {}
+impl std::error::Error for YangLibraryStoreError {}
 
-impl From<netcalyx_netconf_proto::xml_utils::ParsingError> for YangLibraryCacheError {
+impl From<netcalyx_netconf_proto::xml_utils::ParsingError> for YangLibraryStoreError {
     fn from(err: netcalyx_netconf_proto::xml_utils::ParsingError) -> Self {
-        YangLibraryCacheError::ParsingError(err)
+        YangLibraryStoreError::ParsingError(err)
     }
 }
 
-impl From<std::io::Error> for YangLibraryCacheError {
+impl From<std::io::Error> for YangLibraryStoreError {
     fn from(err: std::io::Error) -> Self {
-        YangLibraryCacheError::IoError(err)
+        YangLibraryStoreError::IoError(err)
     }
 }
 
-impl From<quick_xml::Error> for YangLibraryCacheError {
+impl From<quick_xml::Error> for YangLibraryStoreError {
     fn from(err: quick_xml::Error) -> Self {
-        YangLibraryCacheError::QuickXmlError(err)
+        YangLibraryStoreError::QuickXmlError(err)
     }
 }
 
-impl From<serde_json::Error> for YangLibraryCacheError {
+impl From<serde_json::Error> for YangLibraryStoreError {
     fn from(err: serde_json::Error) -> Self {
-        YangLibraryCacheError::SerdeJsonError(err)
+        YangLibraryStoreError::SerdeJsonError(err)
     }
 }
 
-impl From<SchemaLoadingError> for YangLibraryCacheError {
+impl From<SchemaLoadingError> for YangLibraryStoreError {
     fn from(err: SchemaLoadingError) -> Self {
-        YangLibraryCacheError::SchemaLoadingError(err)
+        YangLibraryStoreError::SchemaLoadingError(err)
     }
 }
 
-impl From<netcalyx_netconf_proto::client::NetConfSshClientError> for YangLibraryCacheError {
+impl From<netcalyx_netconf_proto::client::NetConfSshClientError> for YangLibraryStoreError {
     fn from(err: netcalyx_netconf_proto::client::NetConfSshClientError) -> Self {
-        YangLibraryCacheError::NetConfClientError(err)
+        YangLibraryStoreError::NetConfClientError(err)
     }
 }
 
-impl From<tokio::time::error::Elapsed> for YangLibraryCacheError {
+impl From<tokio::time::error::Elapsed> for YangLibraryStoreError {
     fn from(_err: tokio::time::error::Elapsed) -> Self {
-        YangLibraryCacheError::IoError(std::io::Error::new(
+        YangLibraryStoreError::IoError(std::io::Error::new(
             std::io::ErrorKind::TimedOut,
-            "timeout while waiting for yang library cache lock",
+            "timeout while waiting for yang library store lock",
         ))
     }
 }
@@ -326,13 +326,13 @@ impl YangLibraryReference {
     pub fn load_from_disk(
         yang_library_path: PathBuf,
         yang_lib_ref_path: PathBuf,
-    ) -> Result<Self, YangLibraryCacheError> {
+    ) -> Result<Self, YangLibraryStoreError> {
         if !yang_library_path.exists() {
             warn!(
                 yang_library_path = %yang_library_path.display(),
                 "YANG library not found at path"
             );
-            return Err(YangLibraryCacheError::YangLibraryPathNotFound(
+            return Err(YangLibraryStoreError::YangLibraryPathNotFound(
                 yang_library_path,
             ));
         }
@@ -341,7 +341,7 @@ impl YangLibraryReference {
                 yang_library_path = %yang_library_path.display(),
                 "YANG library path is not a file"
             );
-            return Err(YangLibraryCacheError::YangLibraryPathIsNotValid(
+            return Err(YangLibraryStoreError::YangLibraryPathIsNotValid(
                 yang_library_path,
             ));
         }
@@ -350,7 +350,7 @@ impl YangLibraryReference {
                  yang_lib_ref_path=%yang_lib_ref_path.display(),
                 "YANG library reference path not found"
             );
-            return Err(YangLibraryCacheError::YangLibrarySearchPathNotFound(
+            return Err(YangLibraryStoreError::YangLibrarySearchPathNotFound(
                 yang_lib_ref_path,
             ));
         }
@@ -359,7 +359,7 @@ impl YangLibraryReference {
                 yang_lib_ref_path=%yang_lib_ref_path.display(),
                 "YANG library reference path is not a directory"
             );
-            return Err(YangLibraryCacheError::YangLibrarySearchPathIsNotValid(
+            return Err(YangLibraryStoreError::YangLibrarySearchPathIsNotValid(
                 yang_lib_ref_path,
             ));
         }
@@ -379,7 +379,7 @@ impl YangLibraryReference {
         })?;
         let subscriptions_info: Vec<SubscriptionInfo> = serde_json::from_reader(subscriptions_info_file).map_err(|error| {
            warn!(subscriptions_info_path=%subscriptions_info_path.display(), error=%error, "failed to parse subscriptions info file");
-            YangLibraryCacheError::SerdeJsonError(error)
+            YangLibraryStoreError::SerdeJsonError(error)
         })?;
         let yang_library = Self::load_yang_library(&yang_library_path)?;
         let content_id = yang_library.content_id().into();
@@ -413,7 +413,7 @@ impl YangLibraryReference {
         yang_library: &YangLibrary,
         schemas: HashMap<Box<str>, Box<str>>,
         subscriptions_info: &[SubscriptionInfo],
-    ) -> Result<Self, YangLibraryCacheError> {
+    ) -> Result<Self, YangLibraryStoreError> {
         if !yang_lib_ref_path.exists() {
             std::fs::create_dir_all(&yang_lib_ref_path).map_err(|error| {
                 warn!(
@@ -432,7 +432,7 @@ impl YangLibraryReference {
                 yang_lib_ref_path=%yang_lib_ref_path.display(),
                 "YANG library reference path is not a directory"
             );
-            return Err(YangLibraryCacheError::YangLibrarySearchPathIsNotValid(
+            return Err(YangLibraryStoreError::YangLibrarySearchPathIsNotValid(
                 yang_lib_ref_path,
             ));
         }
@@ -443,7 +443,7 @@ impl YangLibraryReference {
                     yang_library_path = %yang_library_path.display(),
                     "YANG library path is not a file"
                 );
-                return Err(YangLibraryCacheError::YangLibraryPathIsNotValid(
+                return Err(YangLibraryStoreError::YangLibraryPathIsNotValid(
                     yang_library_path,
                 ));
             }
@@ -453,7 +453,7 @@ impl YangLibraryReference {
                     yang_library_path = %yang_library_path.display(),
                     "Different YANG library found, cannot override"
                 );
-                return Err(YangLibraryCacheError::DuplicateYangLibrary(
+                return Err(YangLibraryStoreError::DuplicateYangLibrary(
                     yang_library_path.clone(),
                 ));
             }
@@ -554,11 +554,11 @@ impl YangLibraryReference {
     }
 
     // Load the YANG Library from the given path.
-    fn load_yang_library(yang_library_path: &Path) -> Result<YangLibrary, YangLibraryCacheError> {
+    fn load_yang_library(yang_library_path: &Path) -> Result<YangLibrary, YangLibraryStoreError> {
         let reader = NsReader::from_file(yang_library_path)
             .map_err(|error| {
                 warn!(yang_library_path=%yang_library_path.display(), error=%error, "failed to open yang library file");
-                YangLibraryCacheError::ParsingError(error.into())
+                YangLibraryStoreError::ParsingError(error.into())
             })?;
         trace!(yang_library_path=%yang_library_path.display(), "parsing yang library from disk");
         let mut xml_reader = netcalyx_netconf_proto::xml_utils::XmlParser::new(reader)?;
@@ -576,7 +576,7 @@ impl YangLibraryReference {
     }
 
     /// Load the YANG Library from disk.
-    pub fn yang_library(&self) -> Result<YangLibrary, YangLibraryCacheError> {
+    pub fn yang_library(&self) -> Result<YangLibrary, YangLibraryStoreError> {
         Self::load_yang_library(self.yang_library_path.as_path())
     }
 
@@ -591,7 +591,7 @@ impl YangLibraryReference {
     }
 
     ///Load the YANG schemas defined in the library from disk.
-    pub fn load_schemas(&self) -> Result<HashMap<Box<str>, Box<str>>, YangLibraryCacheError> {
+    pub fn load_schemas(&self) -> Result<HashMap<Box<str>, Box<str>>, YangLibraryStoreError> {
         let yang_library = Self::load_yang_library(self.yang_library_path.as_path())?;
         let search_dir = self.search_dir();
         info!(
@@ -622,7 +622,7 @@ impl YangLibraryReference {
         self.yang_lib_ref_path.join(SUBSCRIPTIONS_INFO_FILE_NAME)
     }
 
-    pub fn subscriptions_info(&self) -> Result<Vec<SubscriptionInfo>, YangLibraryCacheError> {
+    pub fn subscriptions_info(&self) -> Result<Vec<SubscriptionInfo>, YangLibraryStoreError> {
         let subscriptions_info_path = self.subscription_info_path();
         debug!(
             subscriptions_info_path = %subscriptions_info_path.display(),
@@ -655,7 +655,7 @@ impl YangLibraryReference {
     pub fn append_subscription_info(
         &self,
         subscription_info: SubscriptionInfo,
-    ) -> Result<(), YangLibraryCacheError> {
+    ) -> Result<(), YangLibraryStoreError> {
         let subscriptions_info_path = self.subscription_info_path();
 
         let file = std::fs::OpenOptions::new()
@@ -666,7 +666,7 @@ impl YangLibraryReference {
             .open(&subscriptions_info_path)?;
 
         file.lock().map_err(|e| {
-            YangLibraryCacheError::IoError(std::io::Error::other(format!(
+            YangLibraryStoreError::IoError(std::io::Error::other(format!(
                 "failed to acquire lock on {}: {e}",
                 subscriptions_info_path.display()
             )))
@@ -705,7 +705,7 @@ impl YangLibraryReference {
     pub fn remove_subscription_info(
         &self,
         subscription_info: &SubscriptionInfo,
-    ) -> Result<Option<SubscriptionInfo>, YangLibraryCacheError> {
+    ) -> Result<Option<SubscriptionInfo>, YangLibraryStoreError> {
         let subscriptions_info_path = self.subscription_info_path();
 
         let file = std::fs::OpenOptions::new()
@@ -714,7 +714,7 @@ impl YangLibraryReference {
             .open(&subscriptions_info_path)?;
 
         file.lock().map_err(|e| {
-            YangLibraryCacheError::IoError(std::io::Error::other(format!(
+            YangLibraryStoreError::IoError(std::io::Error::other(format!(
                 "failed to acquire lock on {}: {e}",
                 subscriptions_info_path.display()
             )))
@@ -748,7 +748,7 @@ impl YangLibraryReference {
 ///
 /// This structure captures the essential information about a YANG-Push
 /// subscription, used to uniquely identify and associate subscriptions with
-/// their corresponding YANG library references in the cache.
+/// their corresponding YANG library references in the store.
 ///
 /// # Fields
 ///
@@ -781,7 +781,7 @@ impl YangLibraryReference {
 ///
 /// ```rust
 /// use netcalyx_udp_notif_pkt::notification::Target;
-/// use netcalyx_yang_push::cache::storage::SubscriptionInfo;
+/// use netcalyx_yang_push::yang_schema::store::SubscriptionInfo;
 /// use std::net::IpAddr;
 ///
 /// let subscription_info = SubscriptionInfo::new(
@@ -941,9 +941,9 @@ impl std::fmt::Display for SubscriptionInfo {
     }
 }
 
-/// Cache for YANG library references used by a YANG-Push collector.
+/// Store for YANG library references used by a YANG-Push collector.
 ///
-/// `YangLibraryCache` provides efficient lookup of YANG library references
+/// `YangLibraryStore` provides efficient lookup of YANG library references
 /// through two indexing strategies:
 ///
 /// - **Content ID index**: Direct O(1) lookup when the content identifier is
@@ -956,55 +956,53 @@ impl std::fmt::Display for SubscriptionInfo {
 /// [SubscriptionInfo]. This is useful when processing that has the subscription
 /// started message read in the past and only received the period notifications.
 ///
-/// The cache supports both in-memory creation and restoration from persistent
+/// The store supports both in-memory creation and restoration from persistent
 /// disk storage. See the [module documentation](self) for the disk storage
 /// layout and detailed usage examples.
-pub struct YangLibraryCache {
-    cache_by_content_id: FxHashMap<ContentId, Arc<YangLibraryReference>>,
-    cache_by_subscription_info: FxHashMap<SubscriptionInfo, Arc<YangLibraryReference>>,
-    cache_by_subscription_id: FxHashMap<IpAddr, FxHashMap<SubscriptionId, SubscriptionInfo>>,
-    cache_root_path: PathBuf,
+pub struct YangLibraryStore {
+    by_content_id: FxHashMap<ContentId, Arc<YangLibraryReference>>,
+    by_subscription_info: FxHashMap<SubscriptionInfo, Arc<YangLibraryReference>>,
+    by_subscription_id: FxHashMap<IpAddr, FxHashMap<SubscriptionId, SubscriptionInfo>>,
+    root_path: PathBuf,
 }
 
-impl YangLibraryCache {
-    /// Create a new, empty YANG Library Cache.
-    pub fn new(cache_root_path: PathBuf) -> Self {
+impl YangLibraryStore {
+    /// Create a new, empty YANG Library Store.
+    pub fn new(root_path: PathBuf) -> Self {
         Self {
-            cache_by_content_id: FxHashMap::default(),
-            cache_by_subscription_info: FxHashMap::default(),
-            cache_by_subscription_id: FxHashMap::default(),
-            cache_root_path,
+            by_content_id: FxHashMap::default(),
+            by_subscription_info: FxHashMap::default(),
+            by_subscription_id: FxHashMap::default(),
+            root_path,
         }
     }
 
-    /// Load an existing YANG Library Cache from disk.
-    /// The cache is populated by reading all YANG library entries
+    /// Load an existing YANG Library Store from disk.
+    /// The store is populated by reading all YANG library entries
     /// stored under the given root path.
     ///
     /// The YANG modules are loaded for each YANG Library reference to verify
     /// they are correctly stored.
-    pub fn from_disk(cache_root_path: PathBuf) -> Result<Self, YangLibraryCacheError> {
+    pub fn from_disk(root_path: PathBuf) -> Result<Self, YangLibraryStoreError> {
         debug!(
-            cache_root_path = %cache_root_path.display(),
-            "loading YANG Library references cache",
+            root_path = %root_path.display(),
+            "loading YANG Library references store",
         );
-        let mut cache_by_content_id = FxHashMap::default();
-        let mut cache_by_subscription_info = FxHashMap::default();
-        let mut cache_by_subscription_id: FxHashMap<
-            IpAddr,
-            FxHashMap<SubscriptionId, SubscriptionInfo>,
-        > = FxHashMap::default();
-        let read_dir = std::fs::read_dir(cache_root_path.as_path()).map_err(|error| {
+        let mut by_content_id = FxHashMap::default();
+        let mut by_subscription_info = FxHashMap::default();
+        let mut by_subscription_id: FxHashMap<IpAddr, FxHashMap<SubscriptionId, SubscriptionInfo>> =
+            FxHashMap::default();
+        let read_dir = std::fs::read_dir(root_path.as_path()).map_err(|error| {
             std::io::Error::other(format!(
-                "failed to read cached root path {}: {error}",
-                cache_root_path.display()
+                "failed to read stored root path {}: {error}",
+                root_path.display()
             ))
         })?;
         for dir in read_dir {
             let entry = dir.map_err(|error| {
                 std::io::Error::other(format!(
-                    "failed to read cached entry in root path {}: {error}",
-                    cache_root_path.display()
+                    "failed to read stored entry in root path {}: {error}",
+                    root_path.display()
                 ))
             })?;
             let path = entry.path();
@@ -1023,31 +1021,31 @@ impl YangLibraryCache {
                 subscriptions_info = ?subscriptions_info,
                 "loaded yang library reference ",
             );
-            cache_by_content_id.insert(content_id, Arc::clone(&yang_lib_ref));
+            by_content_id.insert(content_id, Arc::clone(&yang_lib_ref));
             for subscription_info in subscriptions_info {
-                cache_by_subscription_id
+                by_subscription_id
                     .entry(subscription_info.peer_ip())
                     .or_default()
                     .insert(subscription_info.id(), subscription_info.clone());
-                cache_by_subscription_info.insert(subscription_info, Arc::clone(&yang_lib_ref));
+                by_subscription_info.insert(subscription_info, Arc::clone(&yang_lib_ref));
             }
         }
         info!(
-            total_entries = %cache_by_content_id.len(),
-            "loaded YANG Library references cache",
+            total_entries = %by_content_id.len(),
+            "loaded YANG Library references store",
         );
         Ok(Self {
-            cache_by_content_id,
-            cache_by_subscription_info,
-            cache_by_subscription_id,
-            cache_root_path,
+            by_content_id,
+            by_subscription_info,
+            by_subscription_id,
+            root_path,
         })
     }
 
     /// Store a YANG Library along with its associated Subscription Info
-    /// and schemas into the cache and persist them to disk.
+    /// and schemas into the store and persist them to disk.
     ///
-    /// If the YANG Library already exists in the cache and is identical,
+    /// If the YANG Library already exists in the store and is identical,
     /// the existing reference is returned and the subscription info is
     /// appended.
     pub fn put_yang_library(
@@ -1055,18 +1053,15 @@ impl YangLibraryCache {
         subscription_info: SubscriptionInfo,
         yang_lib: YangLibrary,
         schemas: HashMap<Box<str>, Box<str>>,
-    ) -> Result<Arc<YangLibraryReference>, YangLibraryCacheError> {
+    ) -> Result<Arc<YangLibraryReference>, YangLibraryStoreError> {
         let content_id = yang_lib.content_id();
-        // Check if already cached
-        if let Some(existing_ref) = self.cache_by_content_id.get(content_id) {
-            if !self
-                .cache_by_subscription_info
-                .contains_key(&subscription_info)
-            {
+        // Check if already stored
+        if let Some(existing_ref) = self.by_content_id.get(content_id) {
+            if !self.by_subscription_info.contains_key(&subscription_info) {
                 existing_ref.append_subscription_info(subscription_info.clone())?;
-                self.cache_by_subscription_info
+                self.by_subscription_info
                     .insert(subscription_info.clone(), Arc::clone(existing_ref));
-                self.cache_by_subscription_id
+                self.by_subscription_id
                     .entry(subscription_info.peer_ip())
                     .or_default()
                     .insert(subscription_info.id(), subscription_info);
@@ -1074,7 +1069,7 @@ impl YangLibraryCache {
             return Ok(Arc::clone(existing_ref));
         }
         // New entry - save to disk
-        let entry_path = self.cache_root_path.join(yang_lib.content_id());
+        let entry_path = self.root_path.join(yang_lib.content_id());
         let yang_lib_ref = YangLibraryReference::save_to_disk(
             entry_path,
             &yang_lib,
@@ -1083,11 +1078,11 @@ impl YangLibraryCache {
         )?;
         let content_id = yang_lib_ref.content_id().clone();
         let yang_lib_ref = Arc::new(yang_lib_ref);
-        self.cache_by_subscription_info
+        self.by_subscription_info
             .insert(subscription_info.clone(), Arc::clone(&yang_lib_ref));
-        self.cache_by_content_id
+        self.by_content_id
             .insert(content_id, Arc::clone(&yang_lib_ref));
-        self.cache_by_subscription_id
+        self.by_subscription_id
             .entry(subscription_info.peer_ip())
             .or_default()
             .insert(subscription_info.id(), subscription_info);
@@ -1097,12 +1092,12 @@ impl YangLibraryCache {
     pub fn remove_by_content_id(
         &mut self,
         content_id: &ContentId,
-    ) -> Result<(), YangLibraryCacheError> {
-        info!(content_id, "removing yang library for content from cache");
-        if let Some(yang_lib_ref) = self.cache_by_content_id.remove(content_id) {
-            self.cache_by_subscription_info
+    ) -> Result<(), YangLibraryStoreError> {
+        info!(content_id, "removing yang library for content from store");
+        if let Some(yang_lib_ref) = self.by_content_id.remove(content_id) {
+            self.by_subscription_info
                 .retain(|_, v| v.content_id() != content_id);
-            self.cache_by_subscription_id.retain(|_, sub_map| {
+            self.by_subscription_id.retain(|_, sub_map| {
                 sub_map.retain(|_, sub_info| sub_info.content_id() != content_id);
                 !sub_map.is_empty()
             });
@@ -1110,12 +1105,12 @@ impl YangLibraryCache {
             std::fs::remove_dir_all(yang_lib_ref.yang_lib_ref_path())?;
             info!(
                 content_id,
-                "removed yang library with content id from cache"
+                "removed yang library with content id from store"
             );
         } else {
             info!(
                 content_id,
-                "no yang library reference found for content id in cache"
+                "no yang library reference found for content id in store"
             );
         }
         Ok(())
@@ -1124,44 +1119,43 @@ impl YangLibraryCache {
     pub fn remove_by_subscription_info(
         &mut self,
         subscription_info: &SubscriptionInfo,
-    ) -> Result<Option<SubscriptionInfo>, YangLibraryCacheError> {
+    ) -> Result<Option<SubscriptionInfo>, YangLibraryStoreError> {
         // Step 1: Remove from subscription_info -> content_id mapping
-        let yang_lib_ref = match self.cache_by_subscription_info.remove(subscription_info) {
+        let yang_lib_ref = match self.by_subscription_info.remove(subscription_info) {
             Some(yang_lib_ref) => yang_lib_ref,
             None => return Ok(None),
         };
 
         // Step 2: Remove from (peer_ip, sub_id) -> SubscriptionInfo mapping
         if let Some(sub_map) = self
-            .cache_by_subscription_id
+            .by_subscription_id
             .get_mut(&subscription_info.peer_ip())
         {
             sub_map.remove(&subscription_info.id());
             if sub_map.is_empty() {
-                self.cache_by_subscription_id
-                    .remove(&subscription_info.peer_ip());
+                self.by_subscription_id.remove(&subscription_info.peer_ip());
             }
         }
 
         // Step 3: Check if any other subscriptions are still using this
         // content_id
         let content_id_still_in_use = self
-            .cache_by_subscription_info
+            .by_subscription_info
             .values()
             .any(|lib_ref| lib_ref.content_id() == yang_lib_ref.content_id());
 
         // Step 4: Only remove YangLibraryReference and delete files
         // if no subscriptions remain
         if !content_id_still_in_use {
-            if let Some(yang_lib_ref) = self.cache_by_content_id.remove(yang_lib_ref.content_id()) {
+            if let Some(yang_lib_ref) = self.by_content_id.remove(yang_lib_ref.content_id()) {
                 // Remove subscription from the reference's internal list
                 yang_lib_ref.remove_subscription_info(subscription_info)?;
 
                 // Delete the directory and all its contents from the filesystem
-                let content_dir = self.cache_root_path.join(yang_lib_ref.content_id());
+                let content_dir = self.root_path.join(yang_lib_ref.content_id());
                 if content_dir.exists() {
                     std::fs::remove_dir_all(&content_dir).map_err(|error| {
-                        YangLibraryCacheError::IoError(std::io::Error::other(format!(
+                        YangLibraryStoreError::IoError(std::io::Error::other(format!(
                             "Failed to remove directory {}: {error}",
                             content_dir.display(),
                         )))
@@ -1171,8 +1165,7 @@ impl YangLibraryCache {
         } else {
             // Step 5: Content is still in use - just remove this subscription
             // from the reference
-            if let Some(yang_lib_ref) = self.cache_by_content_id.get_mut(yang_lib_ref.content_id())
-            {
+            if let Some(yang_lib_ref) = self.by_content_id.get_mut(yang_lib_ref.content_id()) {
                 yang_lib_ref.remove_subscription_info(subscription_info)?;
             }
         }
@@ -1184,7 +1177,7 @@ impl YangLibraryCache {
         subscription_info: &SubscriptionInfo,
     ) -> Option<Arc<YangLibraryReference>> {
         let result = self
-            .cache_by_subscription_info
+            .by_subscription_info
             .get(subscription_info)
             .map(Arc::clone);
         debug!(
@@ -1193,7 +1186,7 @@ impl YangLibraryCache {
             router_content_id=subscription_info.content_id(),
             target=%subscription_info.target(),
             hit = result.is_some(),
-            "cache lookup by subscription info"
+            "store lookup by subscription info"
         );
         result
     }
@@ -1202,11 +1195,11 @@ impl YangLibraryCache {
         &mut self,
         content_id: &ContentId,
     ) -> Option<Arc<YangLibraryReference>> {
-        let result = self.cache_by_content_id.get(content_id).map(Arc::clone);
+        let result = self.by_content_id.get(content_id).map(Arc::clone);
         debug!(
             content_id,
             hit = result.is_some(),
-            "cache lookup by content id"
+            "store lookup by content id"
         );
         result
     }
@@ -1217,13 +1210,13 @@ impl YangLibraryCache {
         subscription_id: SubscriptionId,
     ) -> Option<(SubscriptionInfo, Option<Arc<YangLibraryReference>>)> {
         let result = self
-            .cache_by_subscription_id
+            .by_subscription_id
             .get(&peer_ip)
             .and_then(|x| x.get(&subscription_id))
             .cloned()
             .map(|subscription_info| {
                 let yang_lib_ref = self
-                    .cache_by_subscription_info
+                    .by_subscription_info
                     .get(&subscription_info)
                     .map(Arc::clone);
                 (subscription_info, yang_lib_ref)
@@ -1232,7 +1225,7 @@ impl YangLibraryCache {
             peer_ip=%peer_ip,
             subscription_id,
             hit = result.is_some(),
-            "cache lookup by subscription id"
+            "store lookup by subscription id"
         );
         result
     }
@@ -1314,7 +1307,7 @@ mod tests {
         temp_dir: &TempDir,
         content_id: &str,
         subscriptions_info: &[SubscriptionInfo],
-    ) -> Result<PathBuf, YangLibraryCacheError> {
+    ) -> Result<PathBuf, YangLibraryStoreError> {
         let entry_path = temp_dir.path().join(content_id);
         std::fs::create_dir_all(&entry_path)?;
 
@@ -1340,13 +1333,13 @@ mod tests {
 
     #[test]
     #[tracing_test::traced_test]
-    fn test_yang_library_cache_new() {
+    fn test_yang_library_store_new() {
         let temp_dir = TempDir::new().unwrap();
-        let cache = YangLibraryCache::new(temp_dir.path().to_path_buf());
+        let store = YangLibraryStore::new(temp_dir.path().to_path_buf());
 
-        assert!(cache.cache_by_content_id.is_empty());
-        assert!(cache.cache_by_subscription_info.is_empty());
-        assert_eq!(cache.cache_root_path, temp_dir.path());
+        assert!(store.by_content_id.is_empty());
+        assert!(store.by_subscription_info.is_empty());
+        assert_eq!(store.root_path, temp_dir.path());
     }
 
     #[test]
@@ -1359,7 +1352,7 @@ mod tests {
         let result = YangLibraryReference::load_from_disk(yang_lib_path.clone(), search_dir);
         assert!(matches!(
             result,
-            Err(YangLibraryCacheError::YangLibraryPathNotFound(_))
+            Err(YangLibraryStoreError::YangLibraryPathNotFound(_))
         ));
     }
 
@@ -1373,7 +1366,7 @@ mod tests {
         let result = YangLibraryReference::load_from_disk(yang_lib_path.clone(), search_dir);
         assert!(matches!(
             result,
-            Err(YangLibraryCacheError::YangLibraryPathIsNotValid(_))
+            Err(YangLibraryStoreError::YangLibraryPathIsNotValid(_))
         ));
     }
 
@@ -1388,7 +1381,7 @@ mod tests {
         let result = YangLibraryReference::load_from_disk(yang_lib_path, search_dir.clone());
         assert!(matches!(
             result,
-            Err(YangLibraryCacheError::YangLibrarySearchPathNotFound(_))
+            Err(YangLibraryStoreError::YangLibrarySearchPathNotFound(_))
         ));
     }
 
@@ -1404,7 +1397,7 @@ mod tests {
         let result = YangLibraryReference::load_from_disk(yang_lib_path, search_dir.clone());
         assert!(matches!(
             result,
-            Err(YangLibraryCacheError::YangLibrarySearchPathIsNotValid(_))
+            Err(YangLibraryStoreError::YangLibrarySearchPathIsNotValid(_))
         ));
     }
 
@@ -1517,18 +1510,18 @@ mod tests {
 
     #[test]
     #[tracing_test::traced_test]
-    fn test_yang_library_cache_from_disk_empty() {
+    fn test_yang_library_store_from_disk_empty() {
         let temp_dir = TempDir::new().unwrap();
 
-        let cache = YangLibraryCache::from_disk(temp_dir.path().to_path_buf()).unwrap();
+        let store = YangLibraryStore::from_disk(temp_dir.path().to_path_buf()).unwrap();
 
-        assert!(cache.cache_by_content_id.is_empty());
-        assert!(cache.cache_by_subscription_info.is_empty());
+        assert!(store.by_content_id.is_empty());
+        assert!(store.by_subscription_info.is_empty());
     }
 
     #[test]
     #[tracing_test::traced_test]
-    fn test_yang_library_cache_from_disk_with_entries() {
+    fn test_yang_library_store_from_disk_with_entries() {
         let temp_dir = TempDir::new().unwrap();
         let content_id = "disk-test-id";
         let subscription_info = create_test_subscription_info(content_id);
@@ -1539,13 +1532,13 @@ mod tests {
         )
         .unwrap();
 
-        let cache = YangLibraryCache::from_disk(temp_dir.path().to_path_buf()).unwrap();
+        let store = YangLibraryStore::from_disk(temp_dir.path().to_path_buf()).unwrap();
 
-        assert_eq!(cache.cache_by_content_id.len(), 1);
-        assert_eq!(cache.cache_by_subscription_info.len(), 1);
+        assert_eq!(store.by_content_id.len(), 1);
+        assert_eq!(store.by_subscription_info.len(), 1);
 
-        let yang_lib_ref = cache
-            .cache_by_content_id
+        let yang_lib_ref = store
+            .by_content_id
             .get(&ContentId::from(content_id.to_string()))
             .unwrap();
         assert_eq!(yang_lib_ref.content_id(), content_id);
@@ -1553,7 +1546,7 @@ mod tests {
 
     #[test]
     #[tracing_test::traced_test]
-    fn test_yang_library_cache_get_by_content_id() {
+    fn test_yang_library_store_get_by_content_id() {
         let temp_dir = TempDir::new().unwrap();
         let content_id = "get-by-id-test";
 
@@ -1565,19 +1558,19 @@ mod tests {
         )
         .unwrap();
 
-        let mut cache = YangLibraryCache::from_disk(temp_dir.path().to_path_buf()).unwrap();
+        let mut store = YangLibraryStore::from_disk(temp_dir.path().to_path_buf()).unwrap();
 
-        let result = cache.get_by_content_id(&ContentId::from(content_id.to_string()));
+        let result = store.get_by_content_id(&ContentId::from(content_id.to_string()));
         assert!(result.is_some());
         assert_eq!(result.unwrap().content_id(), content_id);
 
-        let not_found = cache.get_by_content_id(&ContentId::from("nonexistent".to_string()));
+        let not_found = store.get_by_content_id(&ContentId::from("nonexistent".to_string()));
         assert!(not_found.is_none());
     }
 
     #[test]
     #[tracing_test::traced_test]
-    fn test_yang_library_cache_get_by_subscription_info() {
+    fn test_yang_library_store_get_by_subscription_info() {
         let temp_dir = TempDir::new().unwrap();
         let content_id = "get-by-sub-test";
 
@@ -1589,21 +1582,21 @@ mod tests {
         )
         .unwrap();
 
-        let cache = YangLibraryCache::from_disk(temp_dir.path().to_path_buf()).unwrap();
+        let store = YangLibraryStore::from_disk(temp_dir.path().to_path_buf()).unwrap();
 
         let subscription_info = create_test_subscription_info(content_id);
-        let result = cache.get_by_subscription_info(&subscription_info);
+        let result = store.get_by_subscription_info(&subscription_info);
         assert!(result.is_some());
         assert_eq!(result.unwrap().content_id(), content_id);
 
         let other_info = create_test_subscription_info("other-id");
-        let not_found = cache.get_by_subscription_info(&other_info);
+        let not_found = store.get_by_subscription_info(&other_info);
         assert!(not_found.is_none());
     }
 
     #[test]
     #[tracing_test::traced_test]
-    fn test_yang_library_cache_get_by_subscription_id() {
+    fn test_yang_library_store_get_by_subscription_id() {
         let temp_dir = TempDir::new().unwrap();
         let content_id = "get-by-sub-id-test";
 
@@ -1615,14 +1608,14 @@ mod tests {
         )
         .unwrap();
 
-        let cache = YangLibraryCache::from_disk(temp_dir.path().to_path_buf()).unwrap();
+        let store = YangLibraryStore::from_disk(temp_dir.path().to_path_buf()).unwrap();
 
         let subscription_info = create_test_subscription_info(content_id);
         let peer_ip = subscription_info.peer_ip();
         let subscription_id = subscription_info.id();
 
         // Test successful lookup
-        let result = cache.get_by_subscription_id(peer_ip, subscription_id);
+        let result = store.get_by_subscription_id(peer_ip, subscription_id);
         assert!(result.is_some());
         let (retrieved_info, yang_lib_ref) = result.unwrap();
         assert_eq!(retrieved_info, subscription_info);
@@ -1630,18 +1623,18 @@ mod tests {
         assert_eq!(yang_lib_ref.unwrap().content_id(), content_id);
 
         // Test lookup with wrong subscription id
-        let not_found = cache.get_by_subscription_id(peer_ip, 9999);
+        let not_found = store.get_by_subscription_id(peer_ip, 9999);
         assert!(not_found.is_none());
 
         // Test lookup with wrong peer ip
         let wrong_ip = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
-        let not_found = cache.get_by_subscription_id(wrong_ip, subscription_id);
+        let not_found = store.get_by_subscription_id(wrong_ip, subscription_id);
         assert!(not_found.is_none());
     }
 
     #[test]
     #[tracing_test::traced_test]
-    fn test_yang_library_cache_remove_by_content_id() {
+    fn test_yang_library_store_remove_by_content_id() {
         let temp_dir = TempDir::new().unwrap();
         let content_id = "remove-by-id-test";
 
@@ -1653,19 +1646,19 @@ mod tests {
         )
         .unwrap();
 
-        let mut cache = YangLibraryCache::from_disk(temp_dir.path().to_path_buf()).unwrap();
-        assert_eq!(cache.cache_by_content_id.len(), 1);
+        let mut store = YangLibraryStore::from_disk(temp_dir.path().to_path_buf()).unwrap();
+        assert_eq!(store.by_content_id.len(), 1);
 
         let content_id_key = ContentId::from(content_id.to_string());
-        cache.remove_by_content_id(&content_id_key).unwrap();
+        store.remove_by_content_id(&content_id_key).unwrap();
 
-        assert!(cache.cache_by_content_id.is_empty());
-        assert!(cache.cache_by_subscription_info.is_empty());
+        assert!(store.by_content_id.is_empty());
+        assert!(store.by_subscription_info.is_empty());
     }
 
     #[test]
     #[tracing_test::traced_test]
-    fn test_yang_library_cache_remove_by_subscription_info() {
+    fn test_yang_library_store_remove_by_subscription_info() {
         let temp_dir = TempDir::new().unwrap();
         let content_id = "remove-by-sub-test";
 
@@ -1677,49 +1670,49 @@ mod tests {
         )
         .unwrap();
 
-        let mut cache = YangLibraryCache::from_disk(temp_dir.path().to_path_buf()).unwrap();
-        assert_eq!(cache.cache_by_subscription_info.len(), 1);
+        let mut store = YangLibraryStore::from_disk(temp_dir.path().to_path_buf()).unwrap();
+        assert_eq!(store.by_subscription_info.len(), 1);
 
         let subscription_info = create_test_subscription_info(content_id);
-        cache
+        store
             .remove_by_subscription_info(&subscription_info)
             .unwrap();
 
-        assert!(cache.cache_by_content_id.is_empty());
-        assert!(cache.cache_by_subscription_info.is_empty());
+        assert!(store.by_content_id.is_empty());
+        assert!(store.by_subscription_info.is_empty());
     }
 
     #[test]
     #[tracing_test::traced_test]
-    fn test_yang_library_cache_remove_nonexistent() {
+    fn test_yang_library_store_remove_nonexistent() {
         let temp_dir = TempDir::new().unwrap();
-        let mut cache = YangLibraryCache::new(temp_dir.path().to_path_buf());
+        let mut store = YangLibraryStore::new(temp_dir.path().to_path_buf());
 
         // Should not error when removing non-existent entries
-        let result = cache.remove_by_content_id(&ContentId::from("nonexistent".to_string()));
+        let result = store.remove_by_content_id(&ContentId::from("nonexistent".to_string()));
         assert!(result.is_ok());
 
         let subscription_info = create_test_subscription_info("nonexistent");
-        let result = cache.remove_by_subscription_info(&subscription_info);
+        let result = store.remove_by_subscription_info(&subscription_info);
         assert!(result.is_ok());
     }
 
     #[test]
     #[tracing_test::traced_test]
-    fn test_yang_library_cache_from_disk_skips_files() {
+    fn test_yang_library_store_from_disk_skips_files() {
         let temp_dir = TempDir::new().unwrap();
 
         // Create a file (not a directory) in the root path
         let file_path = temp_dir.path().join("some-file.txt");
         std::fs::write(&file_path, "this is a file, not a directory").unwrap();
 
-        let cache = YangLibraryCache::from_disk(temp_dir.path().to_path_buf()).unwrap();
-        assert!(cache.cache_by_content_id.is_empty());
+        let store = YangLibraryStore::from_disk(temp_dir.path().to_path_buf()).unwrap();
+        assert!(store.by_content_id.is_empty());
     }
 
     #[test]
     #[tracing_test::traced_test]
-    fn test_yang_library_cache_multiple_entries() {
+    fn test_yang_library_store_multiple_entries() {
         let temp_dir = TempDir::new().unwrap();
 
         let subscription_info1 = create_test_subscription_info("content_id");
@@ -1787,10 +1780,10 @@ mod tests {
         )
         .unwrap();
 
-        let cache = YangLibraryCache::from_disk(temp_dir.path().to_path_buf()).unwrap();
+        let store = YangLibraryStore::from_disk(temp_dir.path().to_path_buf()).unwrap();
 
-        assert_eq!(cache.cache_by_content_id.len(), 3);
-        assert_eq!(cache.cache_by_subscription_info.len(), 3);
+        assert_eq!(store.by_content_id.len(), 3);
+        assert_eq!(store.by_subscription_info.len(), 3);
     }
 
     #[test]
@@ -1876,10 +1869,10 @@ mod tests {
 
     #[test]
     #[tracing_test::traced_test]
-    fn test_yang_library_cache_put_with_same_content_id_different_subscription() {
-        let cache_dir = TempDir::new().unwrap();
+    fn test_yang_library_store_put_with_same_content_id_different_subscription() {
+        let store_dir = TempDir::new().unwrap();
         let content_id = "shared-content-id";
-        let mut cache = YangLibraryCache::new(cache_dir.path().to_path_buf());
+        let mut store = YangLibraryStore::new(store_dir.path().to_path_buf());
 
         // Create first subscription info
         let subscription_info1 = SubscriptionInfo::new(
@@ -1918,7 +1911,7 @@ mod tests {
         );
 
         // Put first subscription
-        let yang_lib_ref1 = cache
+        let yang_lib_ref1 = store
             .put_yang_library(
                 subscription_info1.clone(),
                 yang_library.clone(),
@@ -1927,9 +1920,9 @@ mod tests {
             .unwrap();
 
         // Verify the first subscription is stored
-        assert_eq!(cache.cache_by_content_id.len(), 1);
-        assert_eq!(cache.cache_by_subscription_info.len(), 1);
-        assert_eq!(cache.cache_by_subscription_id.len(), 1);
+        assert_eq!(store.by_content_id.len(), 1);
+        assert_eq!(store.by_subscription_info.len(), 1);
+        assert_eq!(store.by_subscription_id.len(), 1);
 
         // Create second subscription info with different peer and target but
         // same content_id
@@ -1958,7 +1951,7 @@ mod tests {
         );
 
         // Put a second subscription with the same YANG library
-        let yang_lib_ref2 = cache
+        let yang_lib_ref2 = store
             .put_yang_library(
                 subscription_info2.clone(),
                 yang_library.clone(),
@@ -1968,27 +1961,27 @@ mod tests {
 
         // Verify both subscriptions share the same YANG library reference
         assert_eq!(yang_lib_ref1.content_id(), yang_lib_ref2.content_id());
-        assert_eq!(cache.cache_by_content_id.len(), 1);
-        assert_eq!(cache.cache_by_subscription_info.len(), 2);
-        assert_eq!(cache.cache_by_subscription_id.len(), 2);
+        assert_eq!(store.by_content_id.len(), 1);
+        assert_eq!(store.by_subscription_info.len(), 2);
+        assert_eq!(store.by_subscription_id.len(), 2);
 
         // Verify both subscriptions can be retrieved
-        let retrieved1 = cache.get_by_subscription_info(&subscription_info1);
+        let retrieved1 = store.get_by_subscription_info(&subscription_info1);
         assert!(retrieved1.is_some());
         assert_eq!(retrieved1.unwrap().content_id(), content_id);
 
-        let retrieved2 = cache.get_by_subscription_info(&subscription_info2);
+        let retrieved2 = store.get_by_subscription_info(&subscription_info2);
         assert!(retrieved2.is_some());
         assert_eq!(retrieved2.unwrap().content_id(), content_id);
 
         // Verify both subscription IDs can be retrieved
-        let (sub1_info, sub1_ref) = cache
+        let (sub1_info, sub1_ref) = store
             .get_by_subscription_id(subscription_info1.peer_ip(), subscription_info1.id())
             .unwrap();
         assert_eq!(sub1_info, subscription_info1);
         assert!(sub1_ref.is_some());
 
-        let (sub2_info, sub2_ref) = cache
+        let (sub2_info, sub2_ref) = store
             .get_by_subscription_id(subscription_info2.peer_ip(), subscription_info2.id())
             .unwrap();
         assert_eq!(sub2_info, subscription_info2);

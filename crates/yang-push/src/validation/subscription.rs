@@ -18,7 +18,7 @@
 //! `SubscriptionStarted`/`SubscriptionModified` notifications and
 //! normalizing / sanity-checking their datastore xpath targets.
 
-use crate::cache::storage::SubscriptionInfo;
+use crate::yang_schema::store::SubscriptionInfo;
 use netcalyx_netconf_proto::xpath::{strip_xpath_predicates, xpath_diff};
 use netcalyx_netconf_proto::yang_push::filters::DatastoreXPathFilter;
 use netcalyx_netconf_proto::yang_push::types::SubscriptionId;

@@ -1,3 +1,4 @@
+// Copyright (C) 2026-present The NetCalyx Authors.
 // Copyright (C) 2025-present The NetGauze Authors.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
@@ -13,13 +14,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! YANG library cache subsystem.
+//! YANG schema subsystem.
 //!
-//! This module groups the cache components used by the YANG-Push pipeline:
-//! storage for persisted YANG libraries, fetchers for retrieving missing
-//! libraries from devices, and an actor-based interface for concurrent access.
-//! For details and examples, see the documentation in each submodule.
+//! This module groups the YANG schema components used by the YANG-Push
+//! pipeline: a store for persisted YANG libraries, fetchers for retrieving
+//! missing libraries from devices, and an actor-based interface for concurrent
+//! access. For details and examples, see the documentation in each submodule.
 
 pub mod actor;
 pub mod fetcher;
-pub mod storage;
+pub mod store;

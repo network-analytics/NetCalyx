@@ -38,7 +38,7 @@ pub const ROUTER_CONTENT_ID: &str = "yp-envelope-ietf-interface";
 pub const LOCALHOST: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 /// Upper bound for a single step; generous so slow CI never flakes.
 pub const STEP_TIMEOUT: Duration = Duration::from_secs(20);
-/// Default connect and fetch timeout of the cache.
+/// Default connect and fetch timeout of the YANG schema actor.
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 /// A timeout a test expects to expire (or a wait it expects to outlast):
 /// long enough for a healthy fetch from a local device, short enough to keep
@@ -120,7 +120,7 @@ pub fn interfaces_subscription_xml_with(
 
 /// The [`SubscriptionInfo`] of [`interfaces_subscription_xml_with`], as a
 /// `subscription-started` notification describes it. A lookup by
-/// subscription id must build the same one, since it is the cache key.
+/// subscription id must build the same one, since it is the lookup key.
 pub fn interfaces_subscription_info(peer_ip: IpAddr, id: u32) -> SubscriptionInfo {
     interfaces_subscription_info_with(peer_ip, id, INTERFACES_MODULES)
 }

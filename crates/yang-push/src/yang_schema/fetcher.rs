@@ -26,7 +26,7 @@
 //! - [`NetconfYangLibraryFetcher`]: NETCONF/SSH implementation
 //! - [`FetcherResult`]: Type alias for fetch operation results
 
-use crate::cache::storage::{SubscriptionInfo, YangLibraryCacheError};
+use crate::yang_schema::store::{SubscriptionInfo, YangLibraryStoreError};
 use netcalyx_netconf_proto::capabilities::{Capability, NetconfVersion};
 use netcalyx_netconf_proto::client::{NetconfSshConnectConfig, SshAuth, SshHandler, connect};
 use netcalyx_netconf_proto::yang_module_cache::YangModuleCache;
@@ -49,7 +49,7 @@ use tracing::{debug, error, info, trace, warn};
 
 pub type FetcherResult = Result<
     (SubscriptionInfo, YangLibrary, HashMap<Box<str>, Box<str>>),
-    Box<(SubscriptionInfo, YangLibraryCacheError)>,
+    Box<(SubscriptionInfo, YangLibraryStoreError)>,
 >;
 
 /// Append `module` to `modules` as a [`YangPushModuleVersion`], skipping it if
@@ -76,7 +76,7 @@ fn resolve_by_namespaces(
     ds_name: &DatastoreName,
     namespaces: &[(Box<str>, Box<str>)],
     empty: &SubscriptionInfo,
-) -> Result<Vec<YangPushModuleVersion>, Box<(SubscriptionInfo, YangLibraryCacheError)>> {
+) -> Result<Vec<YangPushModuleVersion>, Box<(SubscriptionInfo, YangLibraryStoreError)>> {
     let mut ret = Vec::with_capacity(namespaces.len());
     for (_prefix, namespace) in namespaces {
         let module = router_yang_library
@@ -89,7 +89,7 @@ fn resolve_by_namespaces(
                 );
                 Box::new((
                     empty.clone(),
-                    YangLibraryCacheError::ModuleNamespaceNotFound {
+                    YangLibraryStoreError::ModuleNamespaceNotFound {
                         namespace: namespace.clone(),
                         datastore: ds_name.to_string().into_boxed_str(),
                     },
@@ -111,7 +111,7 @@ fn resolve_by_xpath(
     ds_name: &DatastoreName,
     xpath: &DatastoreXPathFilter,
     empty: &SubscriptionInfo,
-) -> Result<Vec<YangPushModuleVersion>, Box<(SubscriptionInfo, YangLibraryCacheError)>> {
+) -> Result<Vec<YangPushModuleVersion>, Box<(SubscriptionInfo, YangLibraryStoreError)>> {
     let declared: HashMap<&str, &str> = xpath
         .namespaces
         .iter()
@@ -139,7 +139,7 @@ fn resolve_by_xpath(
                     );
                     Box::new((
                         empty.clone(),
-                        YangLibraryCacheError::ModuleNamespaceNotFound {
+                        YangLibraryStoreError::ModuleNamespaceNotFound {
                             namespace: (*namespace).into(),
                             datastore: ds_name.to_string().into_boxed_str(),
                         },
@@ -161,7 +161,7 @@ fn resolve_by_xpath(
                     );
                     Box::new((
                         empty.clone(),
-                        YangLibraryCacheError::ModulePrefixNotFound(
+                        YangLibraryStoreError::ModulePrefixNotFound(
                             prefix.clone().into_boxed_str(),
                         ),
                     ))
@@ -253,7 +253,7 @@ const BASE_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
 /// `ietf-subscribed-notifications` is kept out of `SubscriptionInfo::models` on
 /// purpose, so the info is built identically whether it comes from a
 /// subscription-started notification or a NETCONF fetch by subscription id (it
-/// is used as a cache key).
+/// is used as a lookup key).
 fn modules_to_load(models: &[YangPushModuleVersion]) -> Vec<&str> {
     let mut module_names = models.iter().map(|x| x.name()).collect::<Vec<_>>();
     if !module_names.contains(&"ietf-subscribed-notifications") {
@@ -350,7 +350,7 @@ impl NetconfYangLibraryFetcher {
             host=%host,
             peer_ip=%peer_ip,
             subscription_id,
-            cached_content_id=yang_lib.content_id(),
+            stored_content_id=yang_lib.content_id(),
             schema_count=schemas.len(),
             "YANG Library fetched from device",
         );
@@ -436,7 +436,7 @@ impl NetconfYangLibraryFetcher {
                         );
                         return Err(Box::new((
                             empty,
-                            YangLibraryCacheError::UnresolvedFilterReference(name.clone()),
+                            YangLibraryStoreError::UnresolvedFilterReference(name.clone()),
                         )));
                     }
                     StreamSelectionFilterObjects::WithInSubscription(filter) => {
@@ -459,7 +459,7 @@ impl NetconfYangLibraryFetcher {
                         );
                         return Err(Box::new((
                             empty,
-                            YangLibraryCacheError::UnresolvedFilterReference(name.clone()),
+                            YangLibraryStoreError::UnresolvedFilterReference(name.clone()),
                         )));
                     }
                     DatastoreSelectionFilterObjects::WithInSubscription(filter) => {
@@ -488,7 +488,7 @@ impl NetconfYangLibraryFetcher {
                 );
                 return Err(Box::new((
                     empty,
-                    YangLibraryCacheError::NoTargetModulesResolved {
+                    YangLibraryStoreError::NoTargetModulesResolved {
                         subscription_id,
                         datastore: ds_name.to_string().into_boxed_str(),
                     },
@@ -561,7 +561,7 @@ impl NetconfYangLibraryFetcher {
         let subscription_target = subscription.target.try_into().map_err(|err| {
             Box::new((
                 empty,
-                YangLibraryCacheError::InvalidSubscriptionTarget(format!("{err}").into_boxed_str()),
+                YangLibraryStoreError::InvalidSubscriptionTarget(format!("{err}").into_boxed_str()),
             ))
         })?;
         let subscription_info = SubscriptionInfo::new(
@@ -582,7 +582,7 @@ impl NetconfYangLibraryFetcher {
             subscription_id,
             router_content_id=subscription_info.content_id(),
             target=%subscription_info.target(),
-            cached_content_id=yang_lib.content_id(),
+            stored_content_id=yang_lib.content_id(),
             schema_count = schemas.len(),
             "YANG Library fetched from device",
         );
@@ -703,8 +703,8 @@ pub(crate) mod tests {
                     subscription_id=subscription_info.id(),
                     router_content_id=subscription_info.content_id(),
                     target=%subscription_info.target(),
-                    cached_content_id=yang_lib.content_id(),
-                    "Fetcher stored YANG Library in cache",
+                    stored_content_id=yang_lib.content_id(),
+                    "Fetcher stored YANG Library in store",
                 )
             }
             Self {
@@ -713,7 +713,7 @@ pub(crate) mod tests {
             }
         }
 
-        fn get_from_cache(&self, subscription_info: SubscriptionInfo) -> FetcherResult {
+        fn get_from_store(&self, subscription_info: SubscriptionInfo) -> FetcherResult {
             info!(
                 peer_ip=%subscription_info.peer_ip(),
                 subscription_id=subscription_info.id(),
@@ -737,17 +737,17 @@ pub(crate) mod tests {
                             subscription_id=subscription_info.id(),
                             router_content_id=subscription_info.content_id(),
                             target=%subscription_info.target(),
-                            "YANG Library not found in cache"
+                            "YANG Library not found in store"
                         );
                         Box::new((
                             subscription_info.clone(),
-                            YangLibraryCacheError::IoError(std::io::Error::other("not found")),
+                            YangLibraryStoreError::IoError(std::io::Error::other("not found")),
                         ))
                     })?;
             Ok((subscription_info, yang_lib, schemas))
         }
 
-        fn get_from_cache_by_id(&self, subscription_info: SubscriptionInfo) -> FetcherResult {
+        fn get_from_store_by_id(&self, subscription_info: SubscriptionInfo) -> FetcherResult {
             let peer_ip = subscription_info.peer_ip();
             let subscription_id = subscription_info.id();
             info!(
@@ -772,7 +772,7 @@ pub(crate) mod tests {
             if subscription_info.is_empty() {
                 return Err(Box::new((
                     subscription_info,
-                    YangLibraryCacheError::IoError(std::io::Error::other("not found")),
+                    YangLibraryStoreError::IoError(std::io::Error::other("not found")),
                 )));
             }
             let (yang_lib, schemas) =
@@ -785,11 +785,11 @@ pub(crate) mod tests {
                             subscription_id=subscription_info.id(),
                             router_content_id=subscription_info.content_id(),
                             target=%subscription_info.target(),
-                            "YANG Library not found in cache"
+                            "YANG Library not found in store"
                         );
                         Box::new((
                             subscription_info.clone(),
-                            YangLibraryCacheError::IoError(std::io::Error::other("not found")),
+                            YangLibraryStoreError::IoError(std::io::Error::other("not found")),
                         ))
                     })?;
             Ok((subscription_info, yang_lib, schemas))
@@ -802,7 +802,7 @@ pub(crate) mod tests {
             subscription_info: SubscriptionInfo,
             _session: SessionInfo,
         ) -> JoinHandle<FetcherResult> {
-            let result = self.get_from_cache(subscription_info);
+            let result = self.get_from_store(subscription_info);
             tokio::spawn(async move { result })
         }
 
@@ -811,7 +811,7 @@ pub(crate) mod tests {
             subscription_info: SubscriptionInfo,
             _session: SessionInfo,
         ) -> FetcherResult {
-            self.get_from_cache(subscription_info)
+            self.get_from_store(subscription_info)
         }
 
         async fn fetch_by_subscription_id(
@@ -821,7 +821,7 @@ pub(crate) mod tests {
         ) -> JoinHandle<FetcherResult> {
             let subscription_info =
                 SubscriptionInfo::new_empty(session.peer().ip(), subscription_id);
-            let result = self.get_from_cache_by_id(subscription_info);
+            let result = self.get_from_store_by_id(subscription_info);
             tokio::spawn(async move { result })
         }
 
@@ -832,7 +832,7 @@ pub(crate) mod tests {
         ) -> FetcherResult {
             let subscription_info =
                 SubscriptionInfo::new_empty(session.peer().ip(), subscription_id);
-            self.get_from_cache_by_id(subscription_info)
+            self.get_from_store_by_id(subscription_info)
         }
     }
 }
@@ -881,7 +881,7 @@ mod retry_tests {
         let info = SubscriptionInfo::new_empty(dummy_peer_ip(), 1);
         Err(Box::new((
             info,
-            YangLibraryCacheError::IoError(std::io::Error::other(msg)),
+            YangLibraryStoreError::IoError(std::io::Error::other(msg)),
         )))
     }
 
@@ -1151,7 +1151,7 @@ mod resolve_tests {
 
         assert!(matches!(
             err.1,
-            YangLibraryCacheError::ModuleNamespaceNotFound { .. }
+            YangLibraryStoreError::ModuleNamespaceNotFound { .. }
         ));
     }
 
@@ -1338,7 +1338,7 @@ mod resolve_tests {
 
         assert!(matches!(
             err.1,
-            YangLibraryCacheError::ModuleNamespaceNotFound { .. }
+            YangLibraryStoreError::ModuleNamespaceNotFound { .. }
         ));
     }
 
@@ -1352,7 +1352,7 @@ mod resolve_tests {
 
         assert!(matches!(
             err.1,
-            YangLibraryCacheError::ModulePrefixNotFound(ref p) if p.as_ref() == "bogus"
+            YangLibraryStoreError::ModulePrefixNotFound(ref p) if p.as_ref() == "bogus"
         ));
     }
 }

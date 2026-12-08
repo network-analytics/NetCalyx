@@ -35,7 +35,7 @@ use netcalyx_netconf_proto::yanglib::{
     Datastore, DatastoreName, Module, ModuleSet, Schema, Submodule, YangLibrary,
 };
 use netcalyx_netconf_proto::yangparser::extract_yang_metadata;
-use netcalyx_yang_push::cache::storage::{SubscriptionInfo, YangLibraryReference};
+use netcalyx_yang_push::yang_schema::store::{SubscriptionInfo, YangLibraryReference};
 use rdkafka::TopicPartitionList;
 use rdkafka::config::ClientConfig;
 use rdkafka::consumer::{Consumer, StreamConsumer};

@@ -16,7 +16,7 @@
 
 use super::{build_subscription_info, check_xpath_target_resolves, normalize_json_target_xpath};
 use crate::ContentId;
-use crate::cache::storage::SubscriptionInfo;
+use crate::yang_schema::store::SubscriptionInfo;
 use netcalyx_netconf_proto::yang_push::identities::{Encoding, Transport};
 use netcalyx_netconf_proto::yang_push::subscription::YangPushModuleVersion;
 use netcalyx_udp_notif_pkt::notification::{SubscriptionStartedModified, Target};
@@ -72,7 +72,7 @@ fn test_normalize_json_target_xpath_noop_without_xpath_filter() {
 }
 
 /// Loads a `yang5::context::Context` from the bundled `ietf-interfaces`
-/// test schema (the same assets used by the cache actor tests), for
+/// test schema (the same assets used by the YANG schema actor tests), for
 /// tests that need a real schema to resolve xpaths against.
 pub(crate) fn load_test_yang_ctx() -> yang5::context::Context {
     yang5::context::Context::new_from_yang_library_file(

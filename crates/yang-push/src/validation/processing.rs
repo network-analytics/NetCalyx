@@ -17,24 +17,24 @@
 //! Validation logic, independent of the actor runtime.
 //!
 //! [`Validator`] makes every decision about incoming packets (decode,
-//! resolve subscription, buffer, validate) and cache responses (load the
+//! resolve subscription, buffer, validate) and YANG schema responses (load the
 //! YANG context, drain the hold buffer).
 //! [`PeerCache`] holds the underlying per-peer/per-subscription state.
 //!
 //! It performs no channel I/O: the actor executes the returned
-//! [`PacketOutcome`] (forward downstream or send a cache lookup).
+//! [`PacketOutcome`] (forward downstream or send a YANG schema lookup).
 
-use crate::cache::actor::{CacheLookupCommand, CacheResponse};
-use crate::cache::storage::{SubscriptionInfo, YangLibraryReference};
 use crate::validation::state::{
     BufferError, ClearCacheReport, PeerCache, PeerCacheError, Resolved, SchemaState, Tracking,
     YangPushCacheSnapshot,
 };
 use crate::validation::stats::{
-    CACHE_LOOKUP_BY_KEY, CacheLookupBy, DropReason, SkipReason, ValidationStats,
+    DropReason, SkipReason, ValidationStats, YANG_SCHEMA_LOOKUP_BY_KEY, YangSchemaLookupBy,
     extend_peer_tags_with_subscription_info, peer_tags_from_packet, with_reason,
 };
 use crate::validation::subscription::{build_subscription_info, check_xpath_target_resolves};
+use crate::yang_schema::actor::{YangSchemaLookupCommand, YangSchemaResponse};
+use crate::yang_schema::store::{SubscriptionInfo, YangLibraryReference};
 use crate::{ContentId, OTL_YANG_PUSH_SUBSCRIPTION_ID_KEY};
 use netcalyx_netconf_proto::yang_push::types::SubscriptionId;
 use netcalyx_udp_notif_pkt::decoded::{UdpNotifPacketDecoded, UdpNotifPayload};
@@ -52,7 +52,7 @@ use yang5::data::{DataFormat, DataOperation, DataParserFlags, DataValidationFlag
 /// with the subscription identity, transport session, and the locally-computed
 /// schema fingerprint used for validation.
 ///
-/// - `cached_content_id`: the SHA-256 fingerprint of the YANG library that was
+/// - `stored_content_id`: the SHA-256 fingerprint of the YANG library that was
 ///   used to validate the packet, or `None` when the packet was forwarded
 ///   without validation (schema unavailable or fetch failed).
 /// - `subscription_info`: subscription identity — what this data stream is
@@ -63,19 +63,20 @@ use yang5::data::{DataFormat, DataOperation, DataParserFlags, DataValidationFlag
 ///   publishing.
 #[derive(Debug)]
 pub struct ValidatedNotification {
-    pub cached_content_id: Option<ContentId>,
+    pub stored_content_id: Option<ContentId>,
     pub subscription_info: SubscriptionInfo,
     pub session: SessionInfo,
     pub packet: UdpNotifPacketDecoded,
 }
 
-/// A cache lookup that the actor must send on behalf of the [`Validator`].
+/// A YANG schema lookup that the actor must send on behalf of the
+/// [`Validator`].
 ///
 /// By the time it is returned, the subscription is already marked as
 /// `schema_fetch_pending` and the triggering packet is buffered (or dropped
 /// if the hold buffers were full).
 #[derive(Debug)]
-pub(super) enum CacheLookup {
+pub(super) enum YangSchemaLookup {
     BySubscriptionInfo {
         subscription_info: Box<SubscriptionInfo>,
         session: SessionInfo,
@@ -86,14 +87,17 @@ pub(super) enum CacheLookup {
     },
 }
 
-impl CacheLookup {
-    /// Build the cache actor command, with `tx` as the response channel.
-    pub fn into_command(self, tx: async_channel::Sender<CacheResponse>) -> CacheLookupCommand {
+impl YangSchemaLookup {
+    /// Build the YANG schema actor command, with `tx` as the response channel.
+    pub fn into_command(
+        self,
+        tx: async_channel::Sender<YangSchemaResponse>,
+    ) -> YangSchemaLookupCommand {
         match self {
             Self::BySubscriptionInfo {
                 subscription_info,
                 session,
-            } => CacheLookupCommand::LookupBySubscriptionInfo {
+            } => YangSchemaLookupCommand::LookupBySubscriptionInfo {
                 subscription_info: *subscription_info,
                 session,
                 tx,
@@ -101,7 +105,7 @@ impl CacheLookup {
             Self::BySubscriptionId {
                 subscription_id,
                 session,
-            } => CacheLookupCommand::LookupBySubscriptionId {
+            } => YangSchemaLookupCommand::LookupBySubscriptionId {
                 subscription_id,
                 session,
                 tx,
@@ -122,9 +126,9 @@ pub(super) enum PacketOutcome {
         notification: ValidatedNotification,
         peer_tags: Vec<opentelemetry::KeyValue>,
     },
-    /// Send a cache lookup; the packet waits in the hold buffer
+    /// Send a YANG schema lookup; the packet waits in the hold buffer
     /// until the response arrives.
-    CacheLookup(CacheLookup),
+    YangSchemaLookup(YangSchemaLookup),
     /// Nothing left to do: the packet was dropped or buffered.
     Consumed,
 }
@@ -141,8 +145,8 @@ pub(super) struct Validator {
     /// schema (see `yang5::data::DataParserFlags::ANYDATA_STRICT`).
     anydata_strict: bool,
     peer_cache: PeerCache,
-    /// Packets drained from the per-subscription hold buffers once the cache
-    /// responds, waiting to be reprocessed one at a time.
+    /// Packets drained from the per-subscription hold buffers once the YANG
+    /// schema actor responds, waiting to be reprocessed one at a time.
     pending_packets: VecDeque<Arc<UdpNotifRequest>>,
     stats: ValidationStats,
 }
@@ -210,7 +214,7 @@ impl Validator {
         let is_legacy = matches!(decoded.payload(), UdpNotifPayload::NotificationLegacy(_));
 
         // Step 2: resolve subscription info. Breaks if the packet was
-        // buffered, dropped, or needs a cache lookup first.
+        // buffered, dropped, or needs a YANG schema lookup first.
         let subscription_info = match self.resolve_subscription_info(
             Arc::clone(&message),
             peer,
@@ -224,8 +228,8 @@ impl Validator {
 
         // Step 3: validate against YANG schemas if available, skip otherwise.
         let cached = self.peer_cache.get(peer.ip(), subscription_info.id());
-        let cached_content_id = if let Some(cached) = cached
-            && let Some(cached_content_id) = cached.cached_content_id().cloned()
+        let stored_content_id = if let Some(cached) = cached
+            && let Some(stored_content_id) = cached.stored_content_id().cloned()
             && let Some(yang_ctx) = cached.yang_ctx()
             && !subscription_info.is_empty()
         {
@@ -238,7 +242,7 @@ impl Validator {
                     subscription_id=subscription_info.id(),
                     router_content_id=subscription_info.content_id(),
                     target=%subscription_info.target(),
-                    cached_content_id,
+                    stored_content_id,
                     notification_type,
                     is_legacy,
                     error=%err,
@@ -259,15 +263,15 @@ impl Validator {
                 router_content_id=subscription_info.content_id(),
                 target=%subscription_info.target(),
                 notification_type,
-                cached_content_id,
+                stored_content_id,
                 is_legacy,
                 "Successfully validated YANG-Push message",
             );
-            Some(cached_content_id)
+            Some(stored_content_id)
         } else {
             let skip_reason = if subscription_info.is_empty() {
                 SkipReason::NoSubscriptionInfo
-            } else if cached.is_some_and(|c| c.cached_content_id().is_some()) {
+            } else if cached.is_some_and(|c| c.stored_content_id().is_some()) {
                 // Library reference exists but context creation failed
                 SkipReason::ContextFailed
             } else {
@@ -294,7 +298,7 @@ impl Validator {
         // Step 4: hand over to the actor for forwarding.
         PacketOutcome::Forward {
             notification: ValidatedNotification {
-                cached_content_id,
+                stored_content_id,
                 subscription_info,
                 session: message.session().clone(),
                 packet: decoded,
@@ -303,23 +307,23 @@ impl Validator {
         }
     }
 
-    /// Handle a cache lookup response: load (or clear) the YANG context for
-    /// the subscription, clear `schema_fetch_pending`, and drain the hold
+    /// Handle a YANG schema lookup response: load (or clear) the YANG context
+    /// for the subscription, clear `schema_fetch_pending`, and drain the hold
     /// buffer into the pending queue for reprocessing.
-    pub fn process_cache_response(&mut self, response: CacheResponse) {
-        let (cached_content_id, subscription_info, yang_lib_ref) = response.into();
-        if !self.is_tracked(&subscription_info, cached_content_id.as_ref()) {
+    pub fn process_yang_schema_response(&mut self, response: YangSchemaResponse) {
+        let (stored_content_id, subscription_info, yang_lib_ref) = response.into();
+        if !self.is_tracked(&subscription_info, stored_content_id.as_ref()) {
             return;
         }
-        let otl_tags = cache_response_tags(&subscription_info);
-        let (cached_content_id, yang_ctx) = if let Some(yang_lib_ref) = yang_lib_ref {
+        let otl_tags = yang_schema_response_tags(&subscription_info);
+        let (stored_content_id, yang_ctx) = if let Some(yang_lib_ref) = yang_lib_ref {
             let yang_ctx = self.load_yang_context(&subscription_info, &yang_lib_ref, &otl_tags);
-            (cached_content_id, yang_ctx)
+            (stored_content_id, yang_ctx)
         } else {
             self.stats.yang_context_empty.add(1, &otl_tags);
             (None, None)
         };
-        self.apply_schema(subscription_info, cached_content_id, yang_ctx);
+        self.apply_schema(subscription_info, stored_content_id, yang_ctx);
     }
 
     pub fn cache_snapshot(
@@ -346,12 +350,12 @@ impl Validator {
         Ok(report)
     }
 
-    /// Whether a cache entry exists for the subscription a cache response
+    /// Whether a cache entry exists for the subscription a YANG schema response
     /// refers to; logs and returns `false` otherwise.
     fn is_tracked(
         &self,
         subscription_info: &SubscriptionInfo,
-        cached_content_id: Option<&ContentId>,
+        stored_content_id: Option<&ContentId>,
     ) -> bool {
         let msg = match self
             .peer_cache
@@ -359,10 +363,10 @@ impl Validator {
         {
             Tracking::Tracked => return true,
             Tracking::UnknownPeer => {
-                "Received cache response for subscription from peer that is not in the cache, ignoring the response"
+                "Received YANG schema response for subscription from peer that is not in the cache, ignoring the response"
             }
             Tracking::UnknownSubscription => {
-                "Received cache response for subscription that is not in the cache, ignoring the response"
+                "Received YANG schema response for subscription that is not in the cache, ignoring the response"
             }
         };
         warn!(
@@ -370,14 +374,15 @@ impl Validator {
             subscription_id=subscription_info.id(),
             router_content_id=subscription_info.content_id(),
             target=%subscription_info.target(),
-            cached_content_id,
+            stored_content_id,
             "{msg}"
         );
         false
     }
 
     /// Create the libyang context for a YANG library reference returned by
-    /// the cache. Returns `None` (validation disabled) if creation fails.
+    /// the YANG schema actor. Returns `None` (validation disabled) if creation
+    /// fails.
     fn load_yang_context(
         &self,
         subscription_info: &SubscriptionInfo,
@@ -405,7 +410,7 @@ impl Validator {
                     peer_ip=%subscription_info.peer_ip(),
                     subscription_id=subscription_info.id(),
                     router_content_id=subscription_info.content_id(),
-                    cached_content_id=yang_lib_ref.content_id(),
+                    stored_content_id=yang_lib_ref.content_id(),
                     yang_library_path=%yang_lib_ref.yang_library_path().display(),
                     search_dir=%search_dir.display(),
                     error=%err,
@@ -419,12 +424,12 @@ impl Validator {
     /// Store the outcome of a schema fetch in the subscription's cache entry
     /// and move its buffered packets to the pending queue.
     ///
-    /// `cached_content_id`/`yang_ctx` follow the state table on
+    /// `stored_content_id`/`yang_ctx` follow the state table on
     /// `CachedSubscription`. No-op if the subscription is not tracked.
     fn apply_schema(
         &mut self,
         subscription_info: SubscriptionInfo,
-        cached_content_id: Option<ContentId>,
+        stored_content_id: Option<ContentId>,
         yang_ctx: Option<yang5::context::Context>,
     ) {
         let Some(Resolved {
@@ -433,7 +438,7 @@ impl Validator {
             peer_subscriptions,
         }) = self.peer_cache.resolve(
             subscription_info.clone(),
-            cached_content_id.clone(),
+            stored_content_id.clone(),
             yang_ctx,
         )
         else {
@@ -454,7 +459,7 @@ impl Validator {
                 subscription_id=subscription_info.id(),
                 router_content_id=subscription_info.content_id(),
                 subscription_target=%subscription_info.target(),
-                cached_content_id,
+                stored_content_id,
                 "Packet popped out of the buffer and queued for the validation step"
             );
             self.pending_packets.push_back(message);
@@ -486,7 +491,7 @@ impl Validator {
     ///
     /// Continues with the subscription info when the packet can be validated
     /// (or forwarded unvalidated) right away. Breaks with the outcome when the
-    /// packet was buffered, dropped, or requires a cache lookup first.
+    /// packet was buffered, dropped, or requires a YANG schema lookup first.
     fn resolve_subscription_info(
         &mut self,
         message: Arc<UdpNotifRequest>,
@@ -568,20 +573,20 @@ impl Validator {
                 router_content_id=subscription_info.content_id(),
                 subscription_target=%subscription_info.target(),
                 notification_type,
-                "Subscription is not tracked, requesting schemas from the cache using subscription metadata"
+                "Subscription is not tracked, requesting schemas from the YANG schema actor using subscription metadata"
             );
             peer_tags.push(opentelemetry::KeyValue::new(
-                CACHE_LOOKUP_BY_KEY,
-                <&str>::from(CacheLookupBy::SubscriptionInfo),
+                YANG_SCHEMA_LOOKUP_BY_KEY,
+                <&str>::from(YangSchemaLookupBy::SubscriptionInfo),
             ));
-            self.stats.cache_lookups.add(1, &peer_tags);
+            self.stats.yang_schema_lookups.add(1, &peer_tags);
             self.peer_cache.mark_fetch_pending(&subscription_info);
-            let lookup = CacheLookup::BySubscriptionInfo {
+            let lookup = YangSchemaLookup::BySubscriptionInfo {
                 subscription_info: Box::new(subscription_info.clone()),
                 session: message.session().clone(),
             };
             self.buffer_packet(&subscription_info, message);
-            return ControlFlow::Break(PacketOutcome::CacheLookup(lookup));
+            return ControlFlow::Break(PacketOutcome::YangSchemaLookup(lookup));
         }
 
         if is_started_or_modified {
@@ -623,21 +628,21 @@ impl Validator {
             subscription_id,
             notification_type,
             "Received UDP-Notif packet without subscription info, \
-            caching the packet and looking up subscription info in cache"
+            caching the packet and looking up subscription info via the YANG schema actor"
         );
         peer_tags.push(opentelemetry::KeyValue::new(
-            CACHE_LOOKUP_BY_KEY,
-            <&str>::from(CacheLookupBy::SubscriptionId),
+            YANG_SCHEMA_LOOKUP_BY_KEY,
+            <&str>::from(YangSchemaLookupBy::SubscriptionId),
         ));
-        self.stats.cache_lookups.add(1, &peer_tags);
+        self.stats.yang_schema_lookups.add(1, &peer_tags);
         let subscription_info = SubscriptionInfo::new_empty(peer.ip(), subscription_id);
         self.peer_cache.mark_fetch_pending(&subscription_info);
-        let lookup = CacheLookup::BySubscriptionId {
+        let lookup = YangSchemaLookup::BySubscriptionId {
             subscription_id,
             session: message.session().clone(),
         };
         self.buffer_packet(&subscription_info, message);
-        ControlFlow::Break(PacketOutcome::CacheLookup(lookup))
+        ControlFlow::Break(PacketOutcome::YangSchemaLookup(lookup))
     }
 
     /// Get the subscription info from the `SubscriptionStarted/Modified`
@@ -827,8 +832,8 @@ pub(super) fn notification_type(decoded: &UdpNotifPacketDecoded) -> String {
         .unwrap_or_else(|| "UNKNOWN".to_string())
 }
 
-/// Metric attributes attached to cache-response driven metrics.
-fn cache_response_tags(subscription_info: &SubscriptionInfo) -> Vec<opentelemetry::KeyValue> {
+/// Metric attributes attached to YANG schema response driven metrics.
+fn yang_schema_response_tags(subscription_info: &SubscriptionInfo) -> Vec<opentelemetry::KeyValue> {
     let mut tags = Vec::from([opentelemetry::KeyValue::new(
         "network.peer.address",
         format!("{}", subscription_info.peer_ip()),

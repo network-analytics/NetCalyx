@@ -14,20 +14,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Actor-based concurrent interface for YANG Library cache operations.
+//! Actor-based concurrent interface for YANG Library store operations.
 //!
 //! This module provides an asynchronous, message-passing interface to the YANG
-//! Library cache using the actor pattern. It enables concurrent access to the
-//! cache while automatically fetching missing YANG libraries from remote
+//! Library store using the actor pattern. It enables concurrent access to the
+//! store while automatically fetching missing YANG libraries from remote
 //! devices.
 //!
 //! # Overview
 //!
-//! The actor module wraps the synchronous [`YangLibraryCache`] from the
-//! [`storage`](super::storage) module with an actor-based interface that:
+//! The actor module wraps the synchronous [`YangLibraryStore`] from the
+//! [`store`](super::store) module with an actor-based interface that:
 //!
-//! - Provides thread-safe, concurrent access to the cache via message passing
-//! - Automatically fetches missing YANG libraries from remote devices on cache
+//! - Provides thread-safe, concurrent access to the store via message passing
+//! - Automatically fetches missing YANG libraries from remote devices on store
 //!   miss
 //! - Deduplicates concurrent fetch requests for the same subscription
 //! - Manages background worker tasks for network operations
@@ -36,16 +36,16 @@
 //! # Architecture
 //!
 //! ```text
-//! ┌─────────────────────┐
-//! │ CacheActorHandle    │  ← Public API (cloneable, Send + Sync)
-//! │  - request_tx       │
-//! │  - cmd_tx           │
-//! └──────────┬──────────┘
+//! ┌───────────────────────┐
+//! │ YangSchemaActorHandle │  ← Public API (cloneable, Send + Sync)
+//! │  - request_tx         │
+//! │  - cmd_tx             │
+//! └──────────┬────────────┘
 //!            │ (channels)
 //!            ▼
 //! ┌───────────────────────┐
-//! │ CacheActor            │  ← Private actor (single task)
-//! │  - YangLibraryCache   │     - Processes requests sequentially
+//! │ YangSchemaActor       │  ← Private actor (single task)
+//! │  - YangLibraryStore   │     - Processes requests sequentially
 //! │  - YangLibraryFetcher │     - Manages worker queue
 //! │  - pending_requests   │     - Deduplicates fetch operations
 //! │  - workers_queue      │
@@ -62,39 +62,39 @@
 //!
 //! # Key Components
 //!
-//! - [`CacheActorHandle`]: The public handle for interacting with the cache
-//!   actor. Provides methods to send lookup requests and shutdown the actor.
-//!   Can be cloned and shared across tasks.
+//! - [`YangSchemaActorHandle`]: The public handle for interacting with the
+//!   store actor. Provides methods to send lookup requests and shutdown the
+//!   actor. Can be cloned and shared across tasks.
 //!
-//! - `CacheActor`: The internal actor that processes cache requests. Runs in a
-//!   single async task and coordinates cache operations, network fetches, and
-//!   result distribution.
+//! - `YangSchemaActor`: The internal actor that processes store requests. Runs
+//!   in a single async task and coordinates store operations, network fetches,
+//!   and result distribution.
 //!
-//! - [`CacheLookupCommand`]: Messages sent to the actor for cache lookup
+//! - [`YangSchemaLookupCommand`]: Messages sent to the actor for store lookup
 //!   operations. Supports lookups by subscription info or content ID, with both
 //!   streaming and one-shot response modes.
 //!
 //! # Request Flow
 //!
-//! ## Cache Hit (Fast Path)
+//! ## Store Hit (Fast Path)
 //!
 //! ```text
-//! Client → Handle → Actor → Cache Lookup → Immediate Response
+//! Client → Handle → Actor → Store Lookup → Immediate Response
 //!          (async)  (async)  (in-memory)
 //! ```
 //!
-//! ## Cache Miss (Fetch Required)
+//! ## Store Miss (Fetch Required)
 //!
 //! ```text
-//! Client 1 → Handle → Actor → Cache Miss → Start Fetch Worker
+//! Client 1 → Handle → Actor → Store Miss → Start Fetch Worker
 //!                                             ↓
-//! Client 2 → Handle → Actor → Cache Miss → Queue Request (same subscription)
+//! Client 2 → Handle → Actor → Store Miss → Queue Request (same subscription)
 //!                                             ↓
-//! Client 3 → Handle → Actor → Cache Miss → Queue Request (same subscription)
+//! Client 3 → Handle → Actor → Store Miss → Queue Request (same subscription)
 //!                                             ↓
 //!                                        Worker Completes
 //!                                             ↓
-//!                                     Store in Cache
+//!                                     Save to Store
 //!                                             ↓
 //!                              Broadcast to Clients 1, 2, 3
 //! ```
@@ -108,7 +108,7 @@
 //! Uses `async_channel::Sender` for response. Multiple requests can share the
 //! same sender, enabling pub-sub patterns:
 //!
-//! - `LookupBySubscriptionInfo`: Cache hit returns immediately; cache miss
+//! - `LookupBySubscriptionInfo`: Store hit returns immediately; store miss
 //!   triggers fetch and queues the request until the fetch completes.
 //! - `LookupByContentId`: Always returns immediately (no fetch on miss).
 //!
@@ -116,7 +116,7 @@
 //!
 //! Uses `oneshot::Sender` for response. Blocks until the result is available:
 //!
-//! - `LookupBySubscriptionInfoOneShot`: Blocks if cache misses, fetches
+//! - `LookupBySubscriptionInfoOneShot`: Blocks if store misses, fetches
 //!   synchronously.
 //! - `LookupByContentIdOneShot`: Returns immediately (no fetch on miss).
 //!
@@ -131,11 +131,11 @@
 //! 4. No redundant network operations occur
 //!
 //! This prevents "thundering herd" problems when many clients request the same
-//! uncached YANG library simultaneously.
+//! YANG library missing from the store simultaneously.
 //!
 //! # Error Handling
 //!
-//! - **Cache errors**: Returned via [`CacheActorHandleError`]
+//! - **Store errors**: Returned via [`YangSchemaActorHandleError`]
 //! - **Fetch failures**: Logged but don't crash the actor; pending requesters
 //!   receive `None`
 //! - **Channel closures**: Actor shuts down gracefully
@@ -144,27 +144,27 @@
 //!
 //! # Shutdown Behavior
 //!
-//! When [`CacheActorHandle::shutdown`] is called:
+//! When [`YangSchemaActorHandle::shutdown`] is called:
 //!
 //! 1. All pending worker tasks are aborted
 //! 2. Pending requests are not fulfilled
 //! 3. Channels are closed (Requesters can detect this by checking is_closed())
 //! 4. Actor task exits cleanly
 //!
-//! The cache state on disk is preserved and can be reloaded on restart.
+//! The store state on disk is preserved and can be reloaded on restart.
 //!
 //! # Example Usage
 //!
 //! ```rust,ignore
 //! use std::path::PathBuf;
-//! use crate::cache::actor::CacheActorHandle;
-//! use crate::cache::fetcher::NetconfYangLibraryFetcher;
+//! use crate::yang_schema::actor::YangSchemaActorHandle;
+//! use crate::yang_schema::fetcher::NetconfYangLibraryFetcher;
 //!
 //! // Create the actor with a fetcher
 //! let fetcher = NetconfYangLibraryFetcher::new(/* ... */);
-//! let (join_handle, handle) = CacheActorHandle::new(
+//! let (join_handle, handle) = YangSchemaActorHandle::new(
 //!     100,  // buffer size
-//!     either::Right(PathBuf::from("/var/lib/yang-cache")),
+//!     either::Right(PathBuf::from("/var/lib/yang-store")),
 //!     fetcher,
 //! )?;
 //!
@@ -177,7 +177,7 @@
 //!     let (tx, rx) = async_channel::unbounded();
 //!     let subscription_info = /* ... */;
 //!     handle1.request_tx()
-//!         .send(CacheLookupCommand::LookupBySubscriptionInfo { subscription_info, session, tx })
+//!         .send(YangSchemaLookupCommand::LookupBySubscriptionInfo { subscription_info, session, tx })
 //!         .await?;
 //!
 //!     if let Some(yang_lib_ref) = rx.recv().await? {
@@ -191,7 +191,7 @@
 //!     let (tx, rx) = oneshot::channel();
 //!     let content_id = "abc123".into();
 //!     handle2.request_tx()
-//!         .send(CacheLookupCommand::LookupByContentIdOneShot { content_id, tx })
+//!         .send(YangSchemaLookupCommand::LookupByContentIdOneShot { content_id, tx })
 //!         .await?;
 //!
 //!     if let Some(yang_lib_ref) = rx.await? {
@@ -206,19 +206,19 @@
 //!
 //! # Performance Considerations
 //!
-//! - **Cache hits**: Sub-millisecond latency (in-memory HashMap lookup)
-//! - **Cache misses**: Network-bound (depends on device response time and YANG
+//! - **Store hits**: Sub-millisecond latency (in-memory HashMap lookup)
+//! - **Store misses**: Network-bound (depends on device response time and YANG
 //!   module count)
 //! - **Concurrent requests**: O(1) message passing overhead
 //! - **Fetch deduplication**: Prevents N × network_latency for N concurrent
 //!   requests
 
-use crate::cache::fetcher::{FetcherResult, YangLibraryFetcher};
-use crate::cache::storage::{
-    SubscriptionInfo, YangLibraryCache, YangLibraryCacheError, YangLibraryReference,
+use crate::yang_schema::fetcher::{FetcherResult, YangLibraryFetcher};
+use crate::yang_schema::store::{
+    SubscriptionInfo, YangLibraryReference, YangLibraryStore, YangLibraryStoreError,
 };
 use crate::{
-    ContentId, OTL_YANG_PUSH_CACHED_CONTENT_ID_KEY, OTL_YANG_PUSH_SUBSCRIPTION_ID_KEY,
+    ContentId, OTL_YANG_PUSH_STORED_CONTENT_ID_KEY, OTL_YANG_PUSH_SUBSCRIPTION_ID_KEY,
     OTL_YANG_PUSH_SUBSCRIPTION_ROUTER_CONTENT_ID_KEY, OTL_YANG_PUSH_SUBSCRIPTION_TARGET_KEY,
 };
 use futures_util::StreamExt;
@@ -235,14 +235,14 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::{JoinError, JoinHandle};
 use tracing::{debug, info, warn};
 
-const OTL_CACHE_REQUEST_TYPE: &str = "netcalyx.udp.notif.yang.push.cache.request.type";
+const OTL_YANG_SCHEMA_REQUEST_TYPE: &str = "netcalyx.udp.notif.yang.push.yang_schema.request.type";
 
 #[derive(Debug, Clone)]
-pub struct CachingStats {
+pub struct YangSchemaStats {
     pub requests_received: opentelemetry::metrics::Counter<u64>,
-    pub pending_cache_requests: opentelemetry::metrics::Gauge<u64>,
-    pub cache_hits: opentelemetry::metrics::Counter<u64>,
-    pub cache_misses: opentelemetry::metrics::Counter<u64>,
+    pub pending_requests: opentelemetry::metrics::Gauge<u64>,
+    pub store_hits: opentelemetry::metrics::Counter<u64>,
+    pub store_misses: opentelemetry::metrics::Counter<u64>,
     pub device_fetch_request: opentelemetry::metrics::Counter<u64>,
     pub device_fetch_queue: opentelemetry::metrics::Gauge<u64>,
     pub device_fetch_succeeded: opentelemetry::metrics::Counter<u64>,
@@ -256,48 +256,50 @@ pub struct CachingStats {
     _yang_module_cache_size: opentelemetry::metrics::ObservableGauge<u64>,
 }
 
-impl CachingStats {
+impl YangSchemaStats {
     pub fn new(meter: opentelemetry::metrics::Meter, module_cache: &YangModuleCache) -> Self {
         let requests_received = meter
-            .u64_counter("netcalyx.collector.yang_push.caching.requests.received")
-            .with_description("Number of requests received by the YANG library cache actor")
+            .u64_counter("netcalyx.collector.yang_push.yang_schema.requests.received")
+            .with_description("Number of requests received by the YANG schema actor")
             .build();
-        let pending_cache_requests = meter
-            .u64_gauge("netcalyx.collector.yang_push.caching.requests.pending")
-            .with_description("Number of pending cache requests in the YANG library cache actor that are waiting for fetch to complete")
+        let pending_requests = meter
+            .u64_gauge("netcalyx.collector.yang_push.yang_schema.requests.pending")
+            .with_description("Number of pending requests in the YANG schema actor that are waiting for fetch to complete")
             .build();
-        let cache_hits = meter
-            .u64_counter("netcalyx.collector.yang_push.caching.requests.cache.hits")
-            .with_description("Number of cache hits in the YANG library cache actor")
+        let store_hits = meter
+            .u64_counter("netcalyx.collector.yang_push.yang_schema.requests.store.hits")
+            .with_description("Number of YANG Library store hits in the YANG schema actor")
             .build();
-        let cache_misses = meter
-            .u64_counter("netcalyx.collector.yang_push.caching.requests.cache.misses")
-            .with_description("Number of cache misses in the YANG library cache actor")
+        let store_misses = meter
+            .u64_counter("netcalyx.collector.yang_push.yang_schema.requests.store.misses")
+            .with_description("Number of YANG Library store misses in the YANG schema actor")
             .build();
         let device_fetch_request = meter
-            .u64_counter("netcalyx.collector.yang_push.caching.device.fetch.requests")
-            .with_description(
-                "Number of device fetch requests initiated by the YANG library cache actor",
-            )
+            .u64_counter("netcalyx.collector.yang_push.yang_schema.device.fetch.requests")
+            .with_description("Number of device fetch requests initiated by the YANG schema actor")
             .build();
         let device_fetch_queue = meter
-            .u64_gauge("netcalyx.collector.yang_push.caching.device.fetch.pending")
-            .with_description("Number of device fetch requests that are currently queued in the YANG library cache actor")
+            .u64_gauge("netcalyx.collector.yang_push.yang_schema.device.fetch.pending")
+            .with_description("Number of device fetch requests that are currently queued in the YANG schema actor")
             .build();
         let device_fetch_succeeded = meter
-            .u64_counter("netcalyx.collector.yang_push.caching.device.fetch.response.succeeded")
-            .with_description("Number of device fetch requests initiated by the YANG library cache actor and succeeded")
+            .u64_counter("netcalyx.collector.yang_push.yang_schema.device.fetch.response.succeeded")
+            .with_description(
+                "Number of device fetch requests initiated by the YANG schema actor and succeeded",
+            )
             .build();
         let device_fetch_failed = meter
-            .u64_counter("netcalyx.collector.yang_push.caching.device.fetch.response.failed")
-            .with_description("Number of device fetch requests initiated by the YANG library cache actor and failed")
+            .u64_counter("netcalyx.collector.yang_push.yang_schema.device.fetch.response.failed")
+            .with_description(
+                "Number of device fetch requests initiated by the YANG schema actor and failed",
+            )
             .build();
 
         let stats = module_cache.stats().clone();
         let _yang_module_cache_hits = {
             let s = Arc::clone(&stats);
             meter
-                .u64_observable_counter("netcalyx.collector.yang_push.caching.yang_module_cache.hits")
+                .u64_observable_counter("netcalyx.collector.yang_push.yang_schema.yang_module_cache.hits")
                 .with_description("Number of get-schema RPCs avoided because the YANG module was already in the shared cache")
                 .with_callback(move |counter| {
                     counter.observe(s.hits.load(Ordering::Relaxed), &[]);
@@ -307,7 +309,7 @@ impl CachingStats {
         let _yang_module_cache_misses = {
             let s = Arc::clone(&stats);
             meter
-                .u64_observable_counter("netcalyx.collector.yang_push.caching.yang_module_cache.misses")
+                .u64_observable_counter("netcalyx.collector.yang_push.yang_schema.yang_module_cache.misses")
                 .with_description("Number of get-schema RPCs issued because the YANG module was not yet in the shared cache")
                 .with_callback(move |counter| {
                     counter.observe(s.misses.load(Ordering::Relaxed), &[]);
@@ -317,7 +319,7 @@ impl CachingStats {
         let _yang_module_cache_coalesced = {
             let s = Arc::clone(&stats);
             meter
-                .u64_observable_counter("netcalyx.collector.yang_push.caching.yang_module_cache.coalesced")
+                .u64_observable_counter("netcalyx.collector.yang_push.yang_schema.yang_module_cache.coalesced")
                 .with_description("Number of get-schema RPCs avoided by waiting on an in-flight fetch started by another session")
                 .with_callback(move |counter| {
                     counter.observe(s.coalesced.load(Ordering::Relaxed), &[]);
@@ -327,7 +329,9 @@ impl CachingStats {
         let _yang_module_cache_size = {
             let s = Arc::clone(&stats);
             meter
-                .u64_observable_gauge("netcalyx.collector.yang_push.caching.yang_module_cache.size")
+                .u64_observable_gauge(
+                    "netcalyx.collector.yang_push.yang_schema.yang_module_cache.size",
+                )
                 .with_description(
                     "Number of distinct YANG modules currently held in the shared module cache",
                 )
@@ -339,9 +343,9 @@ impl CachingStats {
 
         Self {
             requests_received,
-            pending_cache_requests,
-            cache_hits,
-            cache_misses,
+            pending_requests,
+            store_hits,
+            store_misses,
             device_fetch_request,
             device_fetch_queue,
             device_fetch_succeeded,
@@ -355,36 +359,36 @@ impl CachingStats {
 }
 
 #[derive(Debug, Clone)]
-pub enum CacheActorCommand {
+pub enum YangSchemaActorCommand {
     Shutdown,
     /// Invoke periodic cleanup operations to prevent memory leaks.
     Cleanup,
 }
 
 #[derive(Debug)]
-pub enum CacheLookupCommand {
+pub enum YangSchemaLookupCommand {
     LookupBySubscriptionInfo {
         subscription_info: SubscriptionInfo,
         session: SessionInfo,
-        tx: async_channel::Sender<CacheResponse>,
+        tx: async_channel::Sender<YangSchemaResponse>,
     },
 
     LookupBySubscriptionInfoOneShot {
         subscription_info: SubscriptionInfo,
         session: SessionInfo,
-        tx: oneshot::Sender<CacheResponse>,
+        tx: oneshot::Sender<YangSchemaResponse>,
     },
 
     LookupBySubscriptionId {
         subscription_id: SubscriptionId,
         session: SessionInfo,
-        tx: async_channel::Sender<CacheResponse>,
+        tx: async_channel::Sender<YangSchemaResponse>,
     },
 
     LookupBySubscriptionIdOneShot {
         subscription_id: SubscriptionId,
         session: SessionInfo,
-        tx: oneshot::Sender<CacheResponse>,
+        tx: oneshot::Sender<YangSchemaResponse>,
     },
 
     LookupByContentId {
@@ -398,7 +402,7 @@ pub enum CacheLookupCommand {
     },
 }
 
-impl std::fmt::Display for CacheLookupCommand {
+impl std::fmt::Display for YangSchemaLookupCommand {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::LookupBySubscriptionInfo {
@@ -460,20 +464,20 @@ impl std::fmt::Display for CacheLookupCommand {
 }
 
 #[derive(Debug, strum_macros::Display)]
-pub enum CacheActorCacheError {}
+pub enum YangSchemaActorError {}
 
-impl std::error::Error for CacheActorCacheError {}
+impl std::error::Error for YangSchemaActorError {}
 
 #[derive(Debug, Clone)]
-pub struct CacheResponse {
-    cached_content_id: Option<ContentId>,
+pub struct YangSchemaResponse {
+    stored_content_id: Option<ContentId>,
     subscription_info: SubscriptionInfo,
     yang_lib_ref: Option<Arc<YangLibraryReference>>,
 }
 
-impl CacheResponse {
-    pub const fn cached_content_id(&self) -> Option<&ContentId> {
-        self.cached_content_id.as_ref()
+impl YangSchemaResponse {
+    pub const fn stored_content_id(&self) -> Option<&ContentId> {
+        self.stored_content_id.as_ref()
     }
 
     pub const fn subscription_info(&self) -> &SubscriptionInfo {
@@ -485,47 +489,47 @@ impl CacheResponse {
     }
 }
 
-impl From<CacheResponse>
+impl From<YangSchemaResponse>
     for (
         Option<ContentId>,
         SubscriptionInfo,
         Option<Arc<YangLibraryReference>>,
     )
 {
-    fn from(value: CacheResponse) -> Self {
+    fn from(value: YangSchemaResponse) -> Self {
         (
-            value.cached_content_id,
+            value.stored_content_id,
             value.subscription_info,
             value.yang_lib_ref,
         )
     }
 }
 
-struct CacheActor<F: YangLibraryFetcher> {
-    cmd_rx: mpsc::Receiver<CacheActorCommand>,
-    schema_cache: YangLibraryCache,
-    requests: async_channel::Receiver<CacheLookupCommand>,
+struct YangSchemaActor<F: YangLibraryFetcher> {
+    cmd_rx: mpsc::Receiver<YangSchemaActorCommand>,
+    store: YangLibraryStore,
+    requests: async_channel::Receiver<YangSchemaLookupCommand>,
     fetcher: F,
     fetcher_timeout: Duration,
-    pending_requests: FxHashMap<SubscriptionInfo, Vec<async_channel::Sender<CacheResponse>>>,
+    pending_requests: FxHashMap<SubscriptionInfo, Vec<async_channel::Sender<YangSchemaResponse>>>,
     workers_queue: FuturesUnordered<JoinHandle<FetcherResult>>,
-    stats: CachingStats,
+    stats: YangSchemaStats,
 }
 
-impl<F: YangLibraryFetcher> CacheActor<F> {
+impl<F: YangLibraryFetcher> YangSchemaActor<F> {
     async fn send_yang_lib_ref(
         subscription_info: &SubscriptionInfo,
         yang_lib_ref: Option<Arc<YangLibraryReference>>,
-        sender: async_channel::Sender<CacheResponse>,
+        sender: async_channel::Sender<YangSchemaResponse>,
     ) {
         let hit = yang_lib_ref.is_some();
-        let cached_content_id = yang_lib_ref
+        let stored_content_id = yang_lib_ref
             .as_ref()
             .map(|x| x.content_id())
             .cloned()
             .unwrap_or_default();
-        let response = CacheResponse {
-            cached_content_id: yang_lib_ref.as_ref().map(|x| x.content_id().clone()),
+        let response = YangSchemaResponse {
+            stored_content_id: yang_lib_ref.as_ref().map(|x| x.content_id().clone()),
             subscription_info: subscription_info.clone(),
             yang_lib_ref,
         };
@@ -536,7 +540,7 @@ impl<F: YangLibraryFetcher> CacheActor<F> {
                     subscription_id=subscription_info.id(),
                     router_content_id=subscription_info.content_id(),
                     target=%subscription_info.target(),
-                    cached_content_id,
+                    stored_content_id,
                     hit,
                     "yang library reference sent to requester"
                 );
@@ -547,7 +551,7 @@ impl<F: YangLibraryFetcher> CacheActor<F> {
                     subscription_id=subscription_info.id(),
                     router_content_id=subscription_info.content_id(),
                     target=%subscription_info.target(),
-                    cached_content_id,
+                    stored_content_id,
                     hit,
                     error = %err,
                     "failed to send yang library reference to requester"
@@ -562,13 +566,13 @@ impl<F: YangLibraryFetcher> CacheActor<F> {
         sender: async_channel::Sender<(ContentId, Option<Arc<YangLibraryReference>>)>,
     ) {
         let found = yang_lib_ref.is_some();
-        let cached_content_id = yang_lib_ref.as_ref().map(|x| x.content_id().clone());
+        let stored_content_id = yang_lib_ref.as_ref().map(|x| x.content_id().clone());
         match sender.send((content_id.clone(), yang_lib_ref)).await {
             Ok(_) => {
                 debug!(
                     content_id,
                     found,
-                    cached_content_id = cached_content_id.unwrap_or_default(),
+                    stored_content_id = stored_content_id.unwrap_or_default(),
                     "yang library reference sent to requester"
                 );
             }
@@ -576,7 +580,7 @@ impl<F: YangLibraryFetcher> CacheActor<F> {
                 warn!(
                     content_id,
                     found,
-                    cached_content_id=cached_content_id.unwrap_or_default(),
+                    stored_content_id=stored_content_id.unwrap_or_default(),
                     error = %err,
                     "failed to send yang library reference to requester"
                 );
@@ -587,15 +591,15 @@ impl<F: YangLibraryFetcher> CacheActor<F> {
     fn send_yang_lib_ref_oneshot(
         subscription_info: &SubscriptionInfo,
         yang_lib_ref: Option<Arc<YangLibraryReference>>,
-        sender: oneshot::Sender<CacheResponse>,
+        sender: oneshot::Sender<YangSchemaResponse>,
     ) {
         let hit = yang_lib_ref.is_some();
-        let cached_content_id = yang_lib_ref
+        let stored_content_id = yang_lib_ref
             .as_ref()
             .map(|x| x.content_id().clone())
             .unwrap_or_default();
-        let response = CacheResponse {
-            cached_content_id: yang_lib_ref.as_ref().map(|x| x.content_id().clone()),
+        let response = YangSchemaResponse {
+            stored_content_id: yang_lib_ref.as_ref().map(|x| x.content_id().clone()),
             subscription_info: subscription_info.clone(),
             yang_lib_ref,
         };
@@ -606,7 +610,7 @@ impl<F: YangLibraryFetcher> CacheActor<F> {
                     subscription_id=subscription_info.id(),
                     router_content_id=subscription_info.content_id(),
                     target=%subscription_info.target(),
-                    cached_content_id,
+                    stored_content_id,
                     hit,
                     "yang library reference sent (oneshot) to requester"
                 );
@@ -617,7 +621,7 @@ impl<F: YangLibraryFetcher> CacheActor<F> {
                     subscription_id=subscription_info.id(),
                     router_content_id=subscription_info.content_id(),
                     target=%subscription_info.target(),
-                    cached_content_id,
+                    stored_content_id,
                     "failed to send (oneshot) yang library reference to requester"
                 );
             }
@@ -656,7 +660,7 @@ impl<F: YangLibraryFetcher> CacheActor<F> {
                         opentelemetry::KeyValue::new("error.message", format!("{err}")),
                     ],
                 );
-                warn!(error=%err, "cache actor worker failed to execute a task");
+                warn!(error=%err, "YANG schema actor worker failed to execute a task");
             }
             Ok(Err(worker_err)) => {
                 let (subscription_info, err) = *worker_err;
@@ -692,13 +696,13 @@ impl<F: YangLibraryFetcher> CacheActor<F> {
                 );
                 let pending_senders = self.pending_requests.remove(&subscription_info);
                 self.stats
-                    .pending_cache_requests
+                    .pending_requests
                     .record(self.pending_requests.len() as u64, &[]);
                 if let Some(pending_senders) = pending_senders {
                     for sender in pending_senders {
                         let _ = sender
-                            .send(CacheResponse {
-                                cached_content_id: None,
+                            .send(YangSchemaResponse {
+                                stored_content_id: None,
                                 subscription_info: subscription_info.clone(),
                                 yang_lib_ref: None,
                             })
@@ -743,7 +747,7 @@ impl<F: YangLibraryFetcher> CacheActor<F> {
                         subscription_info.content_id().to_string(),
                     ),
                     opentelemetry::KeyValue::new(
-                        OTL_YANG_PUSH_CACHED_CONTENT_ID_KEY,
+                        OTL_YANG_PUSH_STORED_CONTENT_ID_KEY,
                         yang_lib.content_id().to_string(),
                     ),
                 ];
@@ -753,14 +757,12 @@ impl<F: YangLibraryFetcher> CacheActor<F> {
                     router_content_id=subscription_info.content_id(),
                     target=%subscription_info.target(),
                     modules_count = schemas.len(),
-                    cached_content_id = yang_lib.content_id(),
+                    stored_content_id = yang_lib.content_id(),
                     "fetched yang library from device successfully"
                 );
-                let result = self.schema_cache.put_yang_library(
-                    subscription_info.clone(),
-                    yang_lib,
-                    schemas,
-                );
+                let result =
+                    self.store
+                        .put_yang_library(subscription_info.clone(), yang_lib, schemas);
                 let yang_lib_ref = match result {
                     Ok(yang_lib_ref) => {
                         info!(
@@ -768,7 +770,7 @@ impl<F: YangLibraryFetcher> CacheActor<F> {
                             subscription_id=subscription_info.id(),
                             router_content_id=subscription_info.content_id(),
                             target=%subscription_info.target(),
-                            "yang library for subscription info stored in cache successfully"
+                            "yang library for subscription info stored successfully"
                         );
                         Some(yang_lib_ref)
                     }
@@ -779,7 +781,7 @@ impl<F: YangLibraryFetcher> CacheActor<F> {
                             router_content_id=subscription_info.content_id(),
                             target=%subscription_info.target(),
                             error=%err,
-                            "failed to store yang library in cache"
+                            "failed to store yang library"
                         );
                         None
                     }
@@ -797,7 +799,7 @@ impl<F: YangLibraryFetcher> CacheActor<F> {
                 let pending_sender_by_id = self.pending_requests.remove(&empty).unwrap_or(vec![]);
                 pending_senders.extend(pending_sender_by_id);
                 self.stats
-                    .pending_cache_requests
+                    .pending_requests
                     .record(self.pending_requests.len() as u64, &[]);
                 for sender in pending_senders {
                     Self::send_yang_lib_ref(&subscription_info, yang_lib_ref.clone(), sender).await;
@@ -812,7 +814,7 @@ impl<F: YangLibraryFetcher> CacheActor<F> {
             !senders.is_empty()
         });
         self.stats
-            .pending_cache_requests
+            .pending_requests
             .record(self.pending_requests.len() as u64, &[]);
     }
 
@@ -836,13 +838,16 @@ impl<F: YangLibraryFetcher> CacheActor<F> {
                 OTL_YANG_PUSH_SUBSCRIPTION_ROUTER_CONTENT_ID_KEY,
                 subscription_info.content_id().to_string(),
             ),
-            opentelemetry::KeyValue::new(OTL_CACHE_REQUEST_TYPE, "LOOKUP_BY_SUBSCRIPTION_INFO"),
+            opentelemetry::KeyValue::new(
+                OTL_YANG_SCHEMA_REQUEST_TYPE,
+                "LOOKUP_BY_SUBSCRIPTION_INFO",
+            ),
         ])
     }
 
-    async fn process_request(&mut self, request: CacheLookupCommand) {
+    async fn process_request(&mut self, request: YangSchemaLookupCommand) {
         match request {
-            CacheLookupCommand::LookupBySubscriptionInfo {
+            YangSchemaLookupCommand::LookupBySubscriptionInfo {
                 subscription_info,
                 session,
                 tx: sender,
@@ -854,11 +859,9 @@ impl<F: YangLibraryFetcher> CacheActor<F> {
                     subscription_id=subscription_info.id(),
                     router_content_id=subscription_info.content_id(),
                     target=%subscription_info.target(),
-                    "processing cache lookup by subscription info request"
+                    "processing store lookup by subscription info request"
                 );
-                let yang_lib_ref = self
-                    .schema_cache
-                    .get_by_subscription_info(&subscription_info);
+                let yang_lib_ref = self.store.get_by_subscription_info(&subscription_info);
                 match yang_lib_ref {
                     Some(yang_lib_ref) => {
                         info!(
@@ -866,18 +869,18 @@ impl<F: YangLibraryFetcher> CacheActor<F> {
                             subscription_id=subscription_info.id(),
                             router_content_id=subscription_info.content_id(),
                             target=%subscription_info.target(),
-                            cached_content_id=yang_lib_ref.content_id(),
-                            "cache hit: yang library reference found in cache"
+                            stored_content_id=yang_lib_ref.content_id(),
+                            "store hit: yang library reference found in store"
                         );
-                        self.stats.cache_hits.add(1, &otl_tags);
+                        self.stats.store_hits.add(1, &otl_tags);
                         Self::send_yang_lib_ref(&subscription_info, Some(yang_lib_ref), sender)
                             .await;
                     }
                     None => {
-                        // YANG Library Reference is not found in the cache.
+                        // YANG Library Reference is not found in the store.
                         // Start a new worker to fetch the YANG Library from the
                         // server.
-                        self.stats.cache_misses.add(1, &otl_tags);
+                        self.stats.store_misses.add(1, &otl_tags);
                         let entry = self
                             .pending_requests
                             .entry(subscription_info.clone())
@@ -891,7 +894,7 @@ impl<F: YangLibraryFetcher> CacheActor<F> {
                                 subscription_id=subscription_info.id(),
                                 router_content_id=subscription_info.content_id(),
                                 target=%subscription_info.target(),
-                                "cache miss: starting fetch from device"
+                                "store miss: starting fetch from device"
                             );
                             self.stats.device_fetch_request.add(1, &otl_tags);
                             let job_result = tokio::time::timeout(
@@ -917,7 +920,7 @@ impl<F: YangLibraryFetcher> CacheActor<F> {
                                     self.pending_requests.remove(&subscription_info);
                                     self.stats.device_fetch_failed.add(1, &otl_tags);
                                     self.stats
-                                        .pending_cache_requests
+                                        .pending_requests
                                         .record(self.pending_requests.len() as u64, &[]);
                                     return;
                                 }
@@ -933,16 +936,16 @@ impl<F: YangLibraryFetcher> CacheActor<F> {
                                 router_content_id=subscription_info.content_id(),
                                 target=%subscription_info.target(),
                                 pending_requests_count=entry.len(),
-                                "cache miss: fetch request in progress from the router, queuing request to avoid duplicate requests to the router"
+                                "store miss: fetch request in progress from the router, queuing request to avoid duplicate requests to the router"
                             );
                         }
                         self.stats
-                            .pending_cache_requests
+                            .pending_requests
                             .record(self.pending_requests.len() as u64, &[]);
                     }
                 }
             }
-            CacheLookupCommand::LookupBySubscriptionInfoOneShot {
+            YangSchemaLookupCommand::LookupBySubscriptionInfoOneShot {
                 subscription_info,
                 session,
                 tx: sender,
@@ -954,24 +957,22 @@ impl<F: YangLibraryFetcher> CacheActor<F> {
                     subscription_id=subscription_info.id(),
                     router_content_id=subscription_info.content_id(),
                     target=%subscription_info.target(),
-                    "processing cache lookup by subscription info request (one shot)"
+                    "processing store lookup by subscription info request (one shot)"
                 );
                 // fetch the schemas if needed from the device
-                if let Some(yang_lib_ref) = self
-                    .schema_cache
-                    .get_by_subscription_info(&subscription_info)
+                if let Some(yang_lib_ref) = self.store.get_by_subscription_info(&subscription_info)
                 {
                     info!(
                         peer_ip=%subscription_info.peer_ip(),
                         subscription_id=subscription_info.id(),
                         router_content_id=subscription_info.content_id(),
                         target=%subscription_info.target(),
-                        cached_content_id=yang_lib_ref.content_id(),
-                        "cache hit: yang library reference found in cache"
+                        stored_content_id=yang_lib_ref.content_id(),
+                        "store hit: yang library reference found in store"
                     );
-                    self.stats.cache_hits.add(1, &otl_tags);
+                    self.stats.store_hits.add(1, &otl_tags);
                 } else {
-                    self.stats.cache_misses.add(1, &otl_tags);
+                    self.stats.store_misses.add(1, &otl_tags);
                     self.stats.device_fetch_request.add(1, &otl_tags);
                     let worker_result = tokio::time::timeout(
                         self.fetcher_timeout,
@@ -987,11 +988,11 @@ impl<F: YangLibraryFetcher> CacheActor<F> {
                     self.process_worker_result(Ok(worker_result)).await;
                 }
                 let yang_lib_ref = self
-                    .schema_cache
+                    .store
                     .get_by_subscription_info(&subscription_info.clone());
                 Self::send_yang_lib_ref_oneshot(&subscription_info, yang_lib_ref, sender);
             }
-            CacheLookupCommand::LookupBySubscriptionId {
+            YangSchemaLookupCommand::LookupBySubscriptionId {
                 subscription_id,
                 session,
                 tx,
@@ -1008,21 +1009,19 @@ impl<F: YangLibraryFetcher> CacheActor<F> {
                 debug!(
                     peer_ip=%peer_ip,
                     subscription_id,
-                    "processing cache lookup by subscription id request"
+                    "processing store lookup by subscription id request"
                 );
-                let response = self
-                    .schema_cache
-                    .get_by_subscription_id(peer_ip, subscription_id);
+                let response = self.store.get_by_subscription_id(peer_ip, subscription_id);
                 if let Some((subscription_info, yang_lib_ref)) = response {
-                    self.stats.cache_hits.add(1, &otel_tags);
+                    self.stats.store_hits.add(1, &otel_tags);
                     Self::send_yang_lib_ref(&subscription_info, yang_lib_ref, tx).await;
                 } else {
                     warn!(
                         peer_ip=%peer_ip,
                         subscription_id,
-                        "cache miss: subscription id not found in cache"
+                        "store miss: subscription id not found in store"
                     );
-                    self.stats.cache_misses.add(1, &otel_tags);
+                    self.stats.store_misses.add(1, &otel_tags);
                     let subscription_info = SubscriptionInfo::new_empty(peer_ip, subscription_id);
                     let entry = self
                         .pending_requests
@@ -1035,7 +1034,7 @@ impl<F: YangLibraryFetcher> CacheActor<F> {
                         info!(
                             peer_ip=%peer_ip,
                             subscription_id,
-                            "cache miss: starting fetch from device by subscription id"
+                            "store miss: starting fetch from device by subscription id"
                         );
                         self.stats.device_fetch_request.add(1, &otel_tags);
                         let job_result = tokio::time::timeout(
@@ -1061,7 +1060,7 @@ impl<F: YangLibraryFetcher> CacheActor<F> {
                                 self.pending_requests.remove(&subscription_info);
                                 self.stats.device_fetch_failed.add(1, &otel_tags);
                                 self.stats
-                                    .pending_cache_requests
+                                    .pending_requests
                                     .record(self.pending_requests.len() as u64, &[]);
                                 return;
                             }
@@ -1077,15 +1076,15 @@ impl<F: YangLibraryFetcher> CacheActor<F> {
                             router_content_id=subscription_info.content_id(),
                             target=%subscription_info.target(),
                             pending_requests_count=entry.len(),
-                            "cache miss: fetch request in progress from the router, queuing request to avoid duplicate requests to the router"
+                            "store miss: fetch request in progress from the router, queuing request to avoid duplicate requests to the router"
                         );
                     }
                     self.stats
-                        .pending_cache_requests
+                        .pending_requests
                         .record(self.pending_requests.len() as u64, &[]);
                 }
             }
-            CacheLookupCommand::LookupBySubscriptionIdOneShot {
+            YangSchemaLookupCommand::LookupBySubscriptionIdOneShot {
                 subscription_id,
                 session,
                 tx,
@@ -1102,20 +1101,18 @@ impl<F: YangLibraryFetcher> CacheActor<F> {
                 debug!(
                     peer_ip=%peer_ip,
                     subscription_id,
-                    "processing cache lookup by subscription id request (one shot)");
-                let response = self
-                    .schema_cache
-                    .get_by_subscription_id(peer_ip, subscription_id);
+                    "processing store lookup by subscription id request (one shot)");
+                let response = self.store.get_by_subscription_id(peer_ip, subscription_id);
                 if let Some((subscription_info, yang_lib_ref)) = response {
-                    self.stats.cache_hits.add(1, &otel_tags);
+                    self.stats.store_hits.add(1, &otel_tags);
                     Self::send_yang_lib_ref_oneshot(&subscription_info, yang_lib_ref, tx);
                 } else {
                     warn!(
                         peer_ip=%peer_ip,
                         subscription_id,
-                        "cache miss: subscription id not found in cache"
+                        "store miss: subscription id not found in store"
                     );
-                    self.stats.cache_misses.add(1, &otel_tags);
+                    self.stats.store_misses.add(1, &otel_tags);
                     self.stats.device_fetch_request.add(1, &otel_tags);
 
                     let worker_result = tokio::time::timeout(
@@ -1134,85 +1131,85 @@ impl<F: YangLibraryFetcher> CacheActor<F> {
                     self.process_worker_result(Ok(worker_result)).await;
                 }
             }
-            CacheLookupCommand::LookupByContentId {
+            YangSchemaLookupCommand::LookupByContentId {
                 content_id,
                 tx: sender,
             } => {
                 let otl_tags = [
                     opentelemetry::KeyValue::new("network.peer.address", "unknown".to_string()),
                     opentelemetry::KeyValue::new(
-                        OTL_YANG_PUSH_CACHED_CONTENT_ID_KEY,
+                        OTL_YANG_PUSH_STORED_CONTENT_ID_KEY,
                         content_id.to_string(),
                     ),
                 ];
                 self.stats.requests_received.add(1, &otl_tags);
-                debug!(content_id, "processing cache lookup request by content id");
-                let yang_lib_ref = self.schema_cache.get_by_content_id(&content_id);
+                debug!(content_id, "processing store lookup request by content id");
+                let yang_lib_ref = self.store.get_by_content_id(&content_id);
                 if yang_lib_ref.is_some() {
-                    self.stats.cache_hits.add(1, &otl_tags);
+                    self.stats.store_hits.add(1, &otl_tags);
                 } else {
-                    self.stats.cache_misses.add(1, &otl_tags);
+                    self.stats.store_misses.add(1, &otl_tags);
                 }
                 Self::send_yang_lib_ref_content_id(&content_id, yang_lib_ref, sender).await;
             }
-            CacheLookupCommand::LookupByContentIdOneShot {
+            YangSchemaLookupCommand::LookupByContentIdOneShot {
                 content_id,
                 tx: sender,
             } => {
                 let otl_tags = [
                     opentelemetry::KeyValue::new("network.peer.address", "unknown".to_string()),
                     opentelemetry::KeyValue::new(
-                        OTL_YANG_PUSH_CACHED_CONTENT_ID_KEY,
+                        OTL_YANG_PUSH_STORED_CONTENT_ID_KEY,
                         content_id.to_string(),
                     ),
                 ];
                 self.stats.requests_received.add(1, &otl_tags);
                 debug!(
                     content_id,
-                    "processing cache lookup request by content id (one shot)"
+                    "processing store lookup request by content id (one shot)"
                 );
-                let yang_lib_ref = self.schema_cache.get_by_content_id(&content_id);
+                let yang_lib_ref = self.store.get_by_content_id(&content_id);
                 if yang_lib_ref.is_some() {
-                    self.stats.cache_hits.add(1, &otl_tags);
+                    self.stats.store_hits.add(1, &otl_tags);
                 } else {
-                    self.stats.cache_misses.add(1, &otl_tags);
+                    self.stats.store_misses.add(1, &otl_tags);
                 }
                 Self::send_yang_lib_ref_oneshot_content_id(&content_id, yang_lib_ref, sender);
             }
         }
     }
 
-    async fn run(mut self) -> Result<String, CacheActorCacheError> {
+    async fn run(mut self) -> Result<String, YangSchemaActorError> {
         loop {
             tokio::select! {
                 biased;
                 cmd = self.cmd_rx.recv() => {
                     match cmd {
-                        Some(CacheActorCommand::Shutdown) => {
+                        Some(YangSchemaActorCommand::Shutdown) => {
                             info!(
                                 pending_requests = self.pending_requests.len(),
                                 active_workers = self.workers_queue.len(),
-                                "cache actor shutting down and aborting all active workers"
+                                "YANG schema actor shutting down and aborting all active workers"
                             );
                             for task in self.workers_queue {
                                 task.abort();
                             }
-                            return Ok("Schema cache shutdown successful".to_string());
+                            return Ok("YANG schema actor shutdown successful".to_string());
                         }
-                        Some(CacheActorCommand::Cleanup) => {
+                        Some(YangSchemaActorCommand::Cleanup) => {
                             self.cleanup_closed_senders();
                         }
                         None => {
                             warn!(
                                 pending_requests = self.pending_requests.len(),
                                 active_workers = self.workers_queue.len(),
-                                "cache actor channel closed unexpectedly due to closed command channel"
+                                "YANG schema actor channel closed unexpectedly due to closed command channel"
                             );
                             for task in self.workers_queue {
                                 task.abort();
                             }
                             self.stats.device_fetch_queue.record(0, &[]);
-                            return Ok("Schema cache shutdown successful".to_string());
+                            return Ok("YANG schema actor shutdown successful".to_string());
                         }
                     }
                 }
@@ -1229,13 +1226,13 @@ impl<F: YangLibraryFetcher> CacheActor<F> {
                         warn!(
                             pending_requests = self.pending_requests.len(),
                             active_workers = self.workers_queue.len(),
-                            "cache actor channel closed unexpectedly due to closed request channel"
+                            "YANG schema actor channel closed unexpectedly due to closed request channel"
                         );
                         for task in self.workers_queue {
                             task.abort();
                         }
                         self.stats.device_fetch_queue.record(0, &[]);
-                        return Ok("Schema cache shutdown successful".to_string())
+                        return Ok("YANG schema actor shutdown successful".to_string())
                     }
                 }
             }
@@ -1244,52 +1241,52 @@ impl<F: YangLibraryFetcher> CacheActor<F> {
 }
 
 #[derive(Debug, strum_macros::Display)]
-pub enum CacheActorHandleError {
-    #[strum(to_string = "failed to send command to the schema caching actor")]
+pub enum YangSchemaActorHandleError {
+    #[strum(to_string = "failed to send command to the YANG schema actor")]
     SendError,
 
-    #[strum(to_string = "failed to fetch yang library from device {0}")]
-    CacheError(YangLibraryCacheError),
+    #[strum(to_string = "failed to access the YANG schema store: {0}")]
+    StoreError(YangLibraryStoreError),
 }
 
-impl std::error::Error for CacheActorHandleError {}
+impl std::error::Error for YangSchemaActorHandleError {}
 
-impl From<YangLibraryCacheError> for CacheActorHandleError {
-    fn from(err: YangLibraryCacheError) -> Self {
-        CacheActorHandleError::CacheError(err)
+impl From<YangLibraryStoreError> for YangSchemaActorHandleError {
+    fn from(err: YangLibraryStoreError) -> Self {
+        YangSchemaActorHandleError::StoreError(err)
     }
 }
 
 #[derive(Debug, Clone)]
-pub struct CacheActorHandle {
-    cmd_tx: mpsc::Sender<CacheActorCommand>,
-    requests_tx: async_channel::Sender<CacheLookupCommand>,
+pub struct YangSchemaActorHandle {
+    cmd_tx: mpsc::Sender<YangSchemaActorCommand>,
+    requests_tx: async_channel::Sender<YangSchemaLookupCommand>,
 }
 
-impl CacheActorHandle {
+impl YangSchemaActorHandle {
     pub fn new<F: YangLibraryFetcher + Send + Sync + 'static>(
         buffer_size: usize,
-        schema_cache: either::Either<YangLibraryCache, PathBuf>,
+        store: either::Either<YangLibraryStore, PathBuf>,
         fetcher: F,
         fetcher_timeout: Duration,
         global_module_cache: YangModuleCache,
-        stats: either::Either<opentelemetry::metrics::Meter, CachingStats>,
-    ) -> Result<(JoinHandle<Result<String, CacheActorCacheError>>, Self), CacheActorHandleError>
+        stats: either::Either<opentelemetry::metrics::Meter, YangSchemaStats>,
+    ) -> Result<(JoinHandle<Result<String, YangSchemaActorError>>, Self), YangSchemaActorHandleError>
     {
         let (cmd_tx, cmd_rx) = mpsc::channel(10);
         let (requests_tx, requests_rx) = async_channel::bounded(buffer_size);
-        let schema_cache = match schema_cache {
-            either::Either::Left(schema_cache) => schema_cache,
-            either::Either::Right(root_path) => YangLibraryCache::from_disk(root_path)?,
+        let store = match store {
+            either::Either::Left(store) => store,
+            either::Either::Right(root_path) => YangLibraryStore::from_disk(root_path)?,
         };
         let stats = match stats {
-            either::Either::Left(meter) => CachingStats::new(meter, &global_module_cache),
+            either::Either::Left(meter) => YangSchemaStats::new(meter, &global_module_cache),
             either::Either::Right(stats) => stats,
         };
 
-        let actor = CacheActor {
+        let actor = YangSchemaActor {
             cmd_rx,
-            schema_cache,
+            store,
             requests: requests_rx,
             fetcher,
             fetcher_timeout,
@@ -1309,8 +1306,8 @@ impl CacheActorHandle {
             let mut cleanup_interval = tokio::time::interval(Duration::from_secs(300));
             loop {
                 cleanup_interval.tick().await;
-                if let Err(err) = cmd_tx_clone.send(CacheActorCommand::Cleanup).await {
-                    warn!(error=%err, "failed to send cleanup command to cache actor, stopping periodic cleanup task");
+                if let Err(err) = cmd_tx_clone.send(YangSchemaActorCommand::Cleanup).await {
+                    warn!(error=%err, "failed to send cleanup command to YANG schema actor, stopping periodic cleanup task");
                     break;
                 }
             }
@@ -1318,14 +1315,14 @@ impl CacheActorHandle {
         Ok((join_handle, handle))
     }
 
-    pub async fn shutdown(self) -> Result<(), CacheActorHandleError> {
+    pub async fn shutdown(self) -> Result<(), YangSchemaActorHandleError> {
         self.cmd_tx
-            .send(CacheActorCommand::Shutdown)
+            .send(YangSchemaActorCommand::Shutdown)
             .await
-            .map_err(|_| CacheActorHandleError::SendError)
+            .map_err(|_| YangSchemaActorHandleError::SendError)
     }
 
-    pub fn request_tx(&self) -> async_channel::Sender<CacheLookupCommand> {
+    pub fn request_tx(&self) -> async_channel::Sender<YangSchemaLookupCommand> {
         self.requests_tx.clone()
     }
 }
@@ -1333,7 +1330,7 @@ impl CacheActorHandle {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::cache::fetcher::tests::TestYangLibFetcher;
+    use crate::yang_schema::fetcher::tests::TestYangLibFetcher;
     use futures_util::stream::FuturesOrdered;
     use netcalyx_netconf_proto::yang_push::identities::{Encoding, Transport};
     use netcalyx_netconf_proto::yang_push::subscription::{UpdateTrigger, YangPushModuleVersion};
@@ -1391,15 +1388,15 @@ pub(crate) mod tests {
     }
 
     #[allow(clippy::type_complexity)]
-    pub(crate) fn setup_actor_with_loaded_cache() -> (
-        JoinHandle<Result<String, CacheActorCacheError>>,
-        CacheActorHandle,
+    pub(crate) fn setup_actor_with_loaded_store() -> (
+        JoinHandle<Result<String, YangSchemaActorError>>,
+        YangSchemaActorHandle,
         YangLibraryReference,
         SubscriptionInfo,
         Arc<std::sync::Mutex<HashMap<SubscriptionInfo, usize>>>,
     ) {
-        let cache_dir = tempfile::tempdir().unwrap();
-        let yang_lib_ref_path = cache_dir.path().to_path_buf().join("ietf-interfaces-lib");
+        let store_dir = tempfile::tempdir().unwrap();
+        let yang_lib_ref_path = store_dir.path().to_path_buf().join("ietf-interfaces-lib");
         copy_dir_all(
             "../../assets/yang/ietf-interfaces",
             yang_lib_ref_path.as_path(),
@@ -1419,26 +1416,26 @@ pub(crate) mod tests {
             (yang_lib, schemas),
         )]));
         let fetcher_count = Arc::clone(&fetcher.fetch_counts);
-        let (join, handle) = CacheActorHandle::new(
+        let (join, handle) = YangSchemaActorHandle::new(
             100,
-            either::Right(cache_dir.path().to_path_buf()),
+            either::Right(store_dir.path().to_path_buf()),
             fetcher,
             Duration::from_secs(1),
             YangModuleCache::new(),
             either::Either::Left(opentelemetry::global::meter("test-meter")),
         )
-        .expect("Failed to create cache actor");
+        .expect("Failed to create YANG schema actor");
         (join, handle, yang_lib_ref, subscription_info, fetcher_count)
     }
 
     #[allow(clippy::type_complexity)]
-    pub(crate) fn setup_actor_with_empty_cache() -> (
-        JoinHandle<Result<String, CacheActorCacheError>>,
-        CacheActorHandle,
+    pub(crate) fn setup_actor_with_empty_store() -> (
+        JoinHandle<Result<String, YangSchemaActorError>>,
+        YangSchemaActorHandle,
         SubscriptionInfo,
         Arc<std::sync::Mutex<HashMap<SubscriptionInfo, usize>>>,
     ) {
-        // Keep the YANG lib reference in a different directory than the cache
+        // Keep the YANG lib reference in a different directory than the store
         let fetcher_dir = tempfile::tempdir().unwrap();
         let yang_lib_ref_path = fetcher_dir.path().to_path_buf().join("ietf-interfaces-lib");
         copy_dir_all(
@@ -1461,24 +1458,24 @@ pub(crate) mod tests {
         )]));
         let fetcher_count = Arc::clone(&fetcher.fetch_counts);
 
-        let cache_dir = tempfile::tempdir().unwrap();
-        let (join, handle) = CacheActorHandle::new(
+        let store_dir = tempfile::tempdir().unwrap();
+        let (join, handle) = YangSchemaActorHandle::new(
             100,
-            either::Right(cache_dir.path().to_path_buf()),
+            either::Right(store_dir.path().to_path_buf()),
             fetcher,
             Duration::from_secs(1),
             YangModuleCache::new(),
             either::Either::Left(opentelemetry::global::meter("test-meter")),
         )
-        .expect("Failed to create cache actor");
+        .expect("Failed to create YANG schema actor");
         (join, handle, subscription_info, fetcher_count)
     }
 
     #[tokio::test]
     #[tracing_test::traced_test]
-    async fn test_cache_miss_device_fail() {
-        let (join_handle, handle, _cached_lib_ref, _cached_subscription_info, fetcher_count) =
-            setup_actor_with_loaded_cache();
+    async fn test_store_miss_device_fail() {
+        let (join_handle, handle, _stored_lib_ref, _stored_subscription_info, fetcher_count) =
+            setup_actor_with_loaded_store();
         {
             let hits_counts = fetcher_count
                 .lock()
@@ -1491,7 +1488,7 @@ pub(crate) mod tests {
         let (tx, rx) = async_channel::unbounded();
         handle
             .request_tx()
-            .send(CacheLookupCommand::LookupBySubscriptionInfo {
+            .send(YangSchemaLookupCommand::LookupBySubscriptionInfo {
                 subscription_info: subscription_info.clone(),
                 session: test_session_info(),
                 tx,
@@ -1525,14 +1522,14 @@ pub(crate) mod tests {
             .await
             .expect("timeout during join")
             .expect("failed to join actor")
-            .expect("cache actor failed");
+            .expect("YANG schema actor failed");
     }
 
     #[tokio::test]
     #[tracing_test::traced_test]
-    async fn test_cache_miss_triggers_fetch() {
+    async fn test_store_miss_triggers_fetch() {
         let (join_handle, handle, subscription_info, fetcher_count) =
-            setup_actor_with_empty_cache();
+            setup_actor_with_empty_store();
         {
             let hits_counts = fetcher_count
                 .lock()
@@ -1544,7 +1541,7 @@ pub(crate) mod tests {
         let (tx, rx) = async_channel::unbounded();
         handle
             .request_tx()
-            .send(CacheLookupCommand::LookupBySubscriptionInfo {
+            .send(YangSchemaLookupCommand::LookupBySubscriptionInfo {
                 subscription_info: subscription_info.clone(),
                 session: test_session_info(),
                 tx,
@@ -1573,7 +1570,7 @@ pub(crate) mod tests {
         let (tx, rx) = async_channel::unbounded();
         handle
             .request_tx()
-            .send(CacheLookupCommand::LookupBySubscriptionInfo {
+            .send(YangSchemaLookupCommand::LookupBySubscriptionInfo {
                 subscription_info: subscription_info.clone(),
                 session: test_session_info(),
                 tx,
@@ -1607,13 +1604,13 @@ pub(crate) mod tests {
             .await
             .expect("timeout during join")
             .expect("failed to join actor")
-            .expect("cache actor failed");
+            .expect("YANG schema actor failed");
     }
 
     #[tokio::test]
     async fn test_concurrent_fetch_deduplication() {
         let (join_handle, handle, subscription_info, fetcher_count) =
-            setup_actor_with_empty_cache();
+            setup_actor_with_empty_store();
 
         let mut tasks = FuturesOrdered::new();
         for _ in 0..10 {
@@ -1622,7 +1619,7 @@ pub(crate) mod tests {
             tasks.push_back(tokio::spawn(async move {
                 let (tx, rx) = async_channel::unbounded();
                 h.request_tx()
-                    .send(CacheLookupCommand::LookupBySubscriptionInfo {
+                    .send(YangSchemaLookupCommand::LookupBySubscriptionInfo {
                         subscription_info: sub,
                         session: test_session_info(),
                         tx,
@@ -1654,14 +1651,14 @@ pub(crate) mod tests {
             .await
             .expect("timeout during join")
             .expect("failed to join actor")
-            .expect("cache actor failed");
+            .expect("YANG schema actor failed");
     }
 
     #[tokio::test]
     #[tracing_test::traced_test]
-    async fn test_cache_miss_device_fail_by_id() {
-        let (join_handle, handle, _cached_lib_ref, _cached_subscription_info, fetcher_count) =
-            setup_actor_with_loaded_cache();
+    async fn test_store_miss_device_fail_by_id() {
+        let (join_handle, handle, _stored_lib_ref, _stored_subscription_info, fetcher_count) =
+            setup_actor_with_loaded_store();
         {
             let hits_counts = fetcher_count
                 .lock()
@@ -1674,7 +1671,7 @@ pub(crate) mod tests {
         let (tx, rx) = async_channel::unbounded();
         handle
             .request_tx()
-            .send(CacheLookupCommand::LookupBySubscriptionId {
+            .send(YangSchemaLookupCommand::LookupBySubscriptionId {
                 subscription_id: subscription_info.id(),
                 session: test_session_info(),
                 tx,
@@ -1718,14 +1715,14 @@ pub(crate) mod tests {
             .await
             .expect("timeout during join")
             .expect("failed to join actor")
-            .expect("cache actor failed");
+            .expect("YANG schema actor failed");
     }
 
     #[tokio::test]
     #[tracing_test::traced_test]
-    async fn test_cache_miss_triggers_fetch_by_id() {
+    async fn test_store_miss_triggers_fetch_by_id() {
         let (join_handle, handle, subscription_info, fetcher_count) =
-            setup_actor_with_empty_cache();
+            setup_actor_with_empty_store();
         {
             let hits_counts = fetcher_count
                 .lock()
@@ -1737,7 +1734,7 @@ pub(crate) mod tests {
         let (tx, rx) = async_channel::unbounded();
         handle
             .request_tx()
-            .send(CacheLookupCommand::LookupBySubscriptionId {
+            .send(YangSchemaLookupCommand::LookupBySubscriptionId {
                 subscription_id: subscription_info.id(),
                 session: SessionInfo::new(
                     SocketAddr::from(([127, 0, 0, 1], 10000)),
@@ -1770,7 +1767,7 @@ pub(crate) mod tests {
         let (tx, rx) = async_channel::unbounded();
         handle
             .request_tx()
-            .send(CacheLookupCommand::LookupBySubscriptionInfo {
+            .send(YangSchemaLookupCommand::LookupBySubscriptionInfo {
                 subscription_info: subscription_info.clone(),
                 session: test_session_info(),
                 tx,
@@ -1804,13 +1801,13 @@ pub(crate) mod tests {
             .await
             .expect("timeout during join")
             .expect("failed to join actor")
-            .expect("cache actor failed");
+            .expect("YANG schema actor failed");
     }
 
     #[tokio::test]
     async fn test_concurrent_fetch_deduplication_by_id() {
         let (join_handle, handle, subscription_info, fetcher_count) =
-            setup_actor_with_empty_cache();
+            setup_actor_with_empty_store();
 
         let mut tasks = FuturesOrdered::new();
         for _ in 0..10 {
@@ -1819,7 +1816,7 @@ pub(crate) mod tests {
             tasks.push_back(tokio::spawn(async move {
                 let (tx, rx) = async_channel::unbounded();
                 h.request_tx()
-                    .send(CacheLookupCommand::LookupBySubscriptionId {
+                    .send(YangSchemaLookupCommand::LookupBySubscriptionId {
                         subscription_id: sub.id(),
                         session: SessionInfo::new(
                             SocketAddr::from(([127, 0, 0, 1], 10000)),
@@ -1857,6 +1854,6 @@ pub(crate) mod tests {
             .await
             .expect("timeout during join")
             .expect("failed to join actor")
-            .expect("cache actor failed");
+            .expect("YANG schema actor failed");
     }
 }

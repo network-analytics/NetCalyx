@@ -17,16 +17,16 @@
 //! Actor runtime for the validation stage.
 //!
 //! [`ValidationActor`] only moves data between channels: it feeds incoming
-//! packets and cache responses into the [`Validator`] and executes the
-//! resulting [`PacketOutcome`]s (forwarding downstream or sending cache
+//! packets and YANG schema responses into the [`Validator`] and executes the
+//! resulting [`PacketOutcome`]s (forwarding downstream or sending YANG schema
 //! lookups).
 
-use crate::cache::actor::{CacheLookupCommand, CacheResponse};
 use crate::validation::processing::{
-    CacheLookup, PacketOutcome, ValidatedNotification, Validator, notification_type,
+    PacketOutcome, ValidatedNotification, Validator, YangSchemaLookup, notification_type,
 };
 use crate::validation::state::{ClearCacheReport, PeerCacheError, YangPushCacheSnapshot};
 use crate::validation::stats::{DropReason, ValidationStats, with_reason};
+use crate::yang_schema::actor::{YangSchemaLookupCommand, YangSchemaResponse};
 use netcalyx_udp_notif_service::UdpNotifRequest;
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -35,11 +35,11 @@ use tracing::{debug, info, trace, warn};
 
 #[derive(Debug, Clone, PartialEq, Eq, strum_macros::Display)]
 pub enum ValidationActorError {
-    #[strum(serialize = "Failed to send cache lookup command")]
-    CacheLookupSendError,
+    #[strum(serialize = "Failed to send YANG schema lookup command")]
+    YangSchemaLookupSendError,
 
-    #[strum(serialize = "Failed to receive cache response")]
-    CacheResponseReceiveError,
+    #[strum(serialize = "Failed to receive YANG schema response")]
+    YangSchemaResponseReceiveError,
 
     #[strum(serialize = "Failed to send the decoded UDP-Notif packet")]
     SendError,
@@ -82,7 +82,7 @@ struct LogFields {
     subscription_id: u32,
     router_content_id: String,
     target: String,
-    cached_content_id: String,
+    stored_content_id: String,
     notification_type: String,
 }
 
@@ -95,7 +95,7 @@ impl LogFields {
             subscription_id: notification.subscription_info.id(),
             router_content_id: notification.subscription_info.content_id().to_string(),
             target: notification.subscription_info.target().to_string(),
-            cached_content_id: notification.cached_content_id.clone().unwrap_or_default(),
+            stored_content_id: notification.stored_content_id.clone().unwrap_or_default(),
             notification_type: notification_type(&notification.packet),
         }
     }
@@ -108,7 +108,7 @@ impl LogFields {
             subscription_id = self.subscription_id,
             router_content_id = self.router_content_id,
             target = self.target,
-            cached_content_id = self.cached_content_id,
+            stored_content_id = self.stored_content_id,
             notification_type = self.notification_type,
             "Failed to send UDP-Notif message to the next actor"
         );
@@ -122,7 +122,7 @@ impl LogFields {
             subscription_id = self.subscription_id,
             router_content_id = self.router_content_id,
             target = self.target,
-            cached_content_id = self.cached_content_id,
+            stored_content_id = self.stored_content_id,
             notification_type = self.notification_type,
             "Successfully sent UDP-Notif message to the next actor"
         );
@@ -134,9 +134,9 @@ struct ValidationActor {
     cmd_rx: mpsc::Receiver<ValidationActorCommand>,
     rx: async_channel::Receiver<Arc<UdpNotifRequest>>,
     tx: async_channel::Sender<ValidatedNotification>,
-    cache_cmd_tx: async_channel::Sender<CacheLookupCommand>,
-    cache_tx: async_channel::Sender<CacheResponse>,
-    cache_rx: async_channel::Receiver<CacheResponse>,
+    yang_schema_cmd_tx: async_channel::Sender<YangSchemaLookupCommand>,
+    yang_schema_tx: async_channel::Sender<YangSchemaResponse>,
+    yang_schema_rx: async_channel::Receiver<YangSchemaResponse>,
 }
 
 impl ValidationActor {
@@ -151,7 +151,7 @@ impl ValidationActor {
                 notification,
                 peer_tags,
             } => self.forward(notification, &peer_tags).await,
-            PacketOutcome::CacheLookup(lookup) => self.send_cache_lookup(lookup).await,
+            PacketOutcome::YangSchemaLookup(lookup) => self.send_yang_schema_lookup(lookup).await,
             PacketOutcome::Consumed => Ok(()),
         }
     }
@@ -187,19 +187,22 @@ impl ValidationActor {
         }
     }
 
-    /// Send a schema lookup request to the cache actor.
-    async fn send_cache_lookup(&self, lookup: CacheLookup) -> Result<(), ValidationActorError> {
+    /// Send a schema lookup request to the YANG schema actor.
+    async fn send_yang_schema_lookup(
+        &self,
+        lookup: YangSchemaLookup,
+    ) -> Result<(), ValidationActorError> {
         let description = format!("{lookup:?}");
-        self.cache_cmd_tx
-            .send(lookup.into_command(self.cache_tx.clone()))
+        self.yang_schema_cmd_tx
+            .send(lookup.into_command(self.yang_schema_tx.clone()))
             .await
             .map_err(|error| {
                 warn!(
                     lookup=description,
                     error=%error,
-                    "Error sending lookup request to the cache"
+                    "Error sending lookup request to the YANG schema actor"
                 );
-                ValidationActorError::CacheLookupSendError
+                ValidationActorError::YangSchemaLookupSendError
             })
     }
 
@@ -253,11 +256,11 @@ impl ValidationActor {
                     }
                 },
 
-                msg = self.cache_rx.recv() => {
+                msg = self.yang_schema_rx.recv() => {
                     match msg {
-                        Ok(response) => self.validator.process_cache_response(response),
+                        Ok(response) => self.validator.process_yang_schema_response(response),
                         Err(error) => {
-                            let err_msg = "YANG-Push validation actor cache receiver channel closed unexpectedly, shutting down";
+                            let err_msg = "YANG-Push validation actor YANG schema response channel closed unexpectedly, shutting down";
                             warn!(error=%error, err_msg);
 
                             return Ok(err_msg.to_string());
@@ -330,7 +333,7 @@ impl ValidationActorHandle {
         anydata_strict: bool,
         rx: async_channel::Receiver<Arc<UdpNotifRequest>>,
         tx: async_channel::Sender<ValidatedNotification>,
-        cache_cmd_tx: async_channel::Sender<CacheLookupCommand>,
+        yang_schema_cmd_tx: async_channel::Sender<YangSchemaLookupCommand>,
         stats: either::Either<opentelemetry::metrics::Meter, ValidationStats>,
     ) -> Result<
         (
@@ -340,7 +343,7 @@ impl ValidationActorHandle {
         ValidationActorHandleError,
     > {
         let (cmd_tx, cmd_rx) = mpsc::channel(100);
-        let (cache_tx, cache_rx) = async_channel::bounded(buffer_size);
+        let (yang_schema_tx, yang_schema_rx) = async_channel::bounded(buffer_size);
         let stats = match stats {
             either::Either::Left(meter) => ValidationStats::new(meter),
             either::Either::Right(stats) => stats,
@@ -355,9 +358,9 @@ impl ValidationActorHandle {
             cmd_rx,
             rx,
             tx,
-            cache_cmd_tx,
-            cache_tx,
-            cache_rx,
+            yang_schema_cmd_tx,
+            yang_schema_tx,
+            yang_schema_rx,
         };
         let handle = ValidationActorHandle { cmd_tx };
         let join_handle = tokio::spawn(async move { actor.run().await });

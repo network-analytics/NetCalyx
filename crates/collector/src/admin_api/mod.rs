@@ -367,7 +367,7 @@ mod tests {
     fn app_with_actor() -> (Router, async_channel::Sender<Arc<UdpNotifRequest>>) {
         let (udp_notif_tx, udp_notif_rx) = async_channel::bounded(1);
         let (validated_tx, _validated_rx) = async_channel::bounded(1);
-        let (cache_cmd_tx, _cache_cmd_rx) = async_channel::bounded(1);
+        let (yang_schema_cmd_tx, _yang_schema_cmd_rx) = async_channel::bounded(1);
         let (_join_handle, handle) = ValidationActorHandle::new(
             1,
             1,
@@ -375,7 +375,7 @@ mod tests {
             true,
             udp_notif_rx,
             validated_tx,
-            cache_cmd_tx,
+            yang_schema_cmd_tx,
             either::Left(opentelemetry::global::meter("test")),
         )
         .unwrap();

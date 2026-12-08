@@ -24,7 +24,7 @@
 use crate::publishers::kafka_yang::YangConverter;
 use crate::yang_push::enrichment::EnrichedNotification;
 use netcalyx_yang_push::ContentId;
-use netcalyx_yang_push::cache::storage::{SubscriptionInfo, YangLibraryReference};
+use netcalyx_yang_push::yang_schema::store::{SubscriptionInfo, YangLibraryReference};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, strum_macros::Display)]
@@ -100,7 +100,7 @@ impl YangConverter<EnrichedNotification, TelemetryYangConverterError> for Teleme
     }
 
     fn content_id(&self, input: &EnrichedNotification) -> Option<ContentId> {
-        input.cached_content_id.clone()
+        input.stored_content_id.clone()
     }
 
     fn get_key(&self, input: &EnrichedNotification) -> Option<serde_json::Value> {
@@ -204,7 +204,7 @@ mod tests {
         let msg = create_test_telemetry_message_wrapper();
 
         let input = EnrichedNotification {
-            cached_content_id: content_id.clone(),
+            stored_content_id: content_id.clone(),
             subscription_info: sub_info,
             session: SessionInfo::new(
                 SocketAddr::from(([127, 0, 0, 1], 0)),
@@ -224,7 +224,7 @@ mod tests {
         let msg = create_test_telemetry_message_wrapper();
 
         let input = EnrichedNotification {
-            cached_content_id: None,
+            stored_content_id: None,
             subscription_info: sub_info,
             session: SessionInfo::new(
                 SocketAddr::from(([127, 0, 0, 1], 0)),
@@ -245,7 +245,7 @@ mod tests {
         let msg = create_test_telemetry_message_wrapper();
 
         let input = EnrichedNotification {
-            cached_content_id: None,
+            stored_content_id: None,
             subscription_info: sub_info,
             session: SessionInfo::new(
                 SocketAddr::from(([127, 0, 0, 1], 0)),
@@ -267,7 +267,7 @@ mod tests {
 
         // Call serialize_json to serialize into bytes
         let input = EnrichedNotification {
-            cached_content_id: None,
+            stored_content_id: None,
             subscription_info: sub_info,
             session: SessionInfo::new(
                 SocketAddr::from(([127, 0, 0, 1], 0)),

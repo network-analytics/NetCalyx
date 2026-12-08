@@ -37,9 +37,9 @@ use netcalyx_netconf_proto::yanglib::{
     DependencyError, PermissiveVersionChecker, SchemaConstructionError, SchemaLoadingError,
     YangLibrary,
 };
-use netcalyx_yang_push::cache::actor::CacheLookupCommand;
-use netcalyx_yang_push::cache::storage::{
-    SubscriptionInfo, YangLibraryCacheError, YangLibraryReference,
+use netcalyx_yang_push::yang_schema::actor::YangSchemaLookupCommand;
+use netcalyx_yang_push::yang_schema::store::{
+    SubscriptionInfo, YangLibraryReference, YangLibraryStoreError,
 };
 use netcalyx_yang_push::{
     ContentId, OTL_YANG_PUSH_SUBSCRIPTION_ID_KEY, OTL_YANG_PUSH_SUBSCRIPTION_ROUTER_CONTENT_ID_KEY,
@@ -203,7 +203,7 @@ const REASON_KEY: &str = "reason";
 )]
 #[strum(serialize_all = "snake_case")]
 enum SchemaRegistrationErrorReason {
-    CacheLookupSendFailed,
+    YangSchemaLookupSendFailed,
     LoadSchemasFailed,
     YangLibraryFailed,
     ModuleSetBuilderFailed,
@@ -220,23 +220,23 @@ enum SchemaRegistrationErrorReason {
 enum SchemaFallbackReason {
     NoContentIdWithDefault,
     NoContentIdNoDefault,
-    NotFoundInCache,
-    CacheChannelClosed,
-    CacheLookupTimeout,
-    CacheLookupSendFailed,
+    NotFoundInYangSchemaStore,
+    YangSchemaChannelClosed,
+    YangSchemaLookupTimeout,
+    YangSchemaLookupSendFailed,
 }
 
-// Attribute key for the `outcome` tag on the `cache_actor_requests_duration`
+// Attribute key for the `outcome` tag on the `yang_schema_requests_duration`
 // histogram.
 const OUTCOME_KEY: &str = "outcome";
 
 /// Attribute values for the `outcome` key on the
-/// `cache_actor_requests_duration` histogram.
+/// `yang_schema_requests_duration` histogram.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, strum_macros::VariantNames, strum_macros::IntoStaticStr,
 )]
 #[strum(serialize_all = "snake_case")]
-enum CacheActorRequestOutcome {
+enum YangSchemaRequestOutcome {
     Success,
     NotFound,
     ChannelClosed,
@@ -252,10 +252,10 @@ pub struct KafkaYangPublisherStats {
     error_send: opentelemetry::metrics::Counter<u64>,
     delivered_messages: opentelemetry::metrics::Counter<u64>,
     failed_delivery_messages: opentelemetry::metrics::Counter<u64>,
-    cache_hits: opentelemetry::metrics::Counter<u64>,
-    cache_misses: opentelemetry::metrics::Counter<u64>,
-    cache_actor_requests_duration: opentelemetry::metrics::Histogram<f64>,
-    cache_actor_timeouts: opentelemetry::metrics::Counter<u64>,
+    schema_id_cache_hits: opentelemetry::metrics::Counter<u64>,
+    schema_id_cache_misses: opentelemetry::metrics::Counter<u64>,
+    yang_schema_requests_duration: opentelemetry::metrics::Histogram<f64>,
+    yang_schema_timeouts: opentelemetry::metrics::Counter<u64>,
     schema_registry_registrations: opentelemetry::metrics::Counter<u64>,
     schema_registration_errors: opentelemetry::metrics::Counter<u64>,
     schema_fallbacks: opentelemetry::metrics::Counter<u64>,
@@ -291,31 +291,31 @@ impl KafkaYangPublisherStats {
             .u64_counter("netcalyx.collector.kafka.yang.failed_delivery_messages")
             .with_description("Messages failed delivery to Kafka")
             .build();
-        let cache_hits = meter
-            .u64_counter("netcalyx.collector.kafka.yang.schema_cache.hits")
+        let schema_id_cache_hits = meter
+            .u64_counter("netcalyx.collector.kafka.yang.schema_id_cache.hits")
             .with_description(
                 "Schema ID lookups satisfied from the local in-process schema_id_cache \
-                (no round-trip to the CacheActor)",
+                (no round-trip to the YangSchemaActor)",
             )
             .build();
-        let cache_misses = meter
-            .u64_counter("netcalyx.collector.kafka.yang.schema_cache.misses")
-            .with_description("Schema ID lookups not found in the local schema_id_cache, forwarded to the CacheActor")
+        let schema_id_cache_misses = meter
+            .u64_counter("netcalyx.collector.kafka.yang.schema_id_cache.misses")
+            .with_description("Schema ID lookups not found in the local schema_id_cache, forwarded to the YangSchemaActor")
             .build();
-        let cache_actor_requests_duration = meter
-            .f64_histogram("netcalyx.collector.kafka.yang.cache_actor.requests.duration")
+        let yang_schema_requests_duration = meter
+            .f64_histogram("netcalyx.collector.kafka.yang.yang_schema.requests.duration")
             .with_description(format!(
-                "Duration of CacheActor round-trip schema lookups, tagged with outcome ({})",
-                CacheActorRequestOutcome::VARIANTS.join(" | ")
+                "Duration of YangSchemaActor round-trip schema lookups, tagged with outcome ({})",
+                YangSchemaRequestOutcome::VARIANTS.join(" | ")
             ))
             .with_unit("s")
             .with_boundaries(vec![
                 0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0,
             ])
             .build();
-        let cache_actor_timeouts = meter
-            .u64_counter("netcalyx.collector.kafka.yang.cache_actor.requests.timeouts")
-            .with_description("CacheActor round-trip requests that timed out")
+        let yang_schema_timeouts = meter
+            .u64_counter("netcalyx.collector.kafka.yang.yang_schema.requests.timeouts")
+            .with_description("YangSchemaActor round-trip requests that timed out")
             .build();
         let schema_registry_registrations = meter
             .u64_counter("netcalyx.collector.kafka.yang.schema_registry.registrations")
@@ -348,10 +348,10 @@ impl KafkaYangPublisherStats {
             error_send,
             delivered_messages,
             failed_delivery_messages,
-            cache_hits,
-            cache_misses,
-            cache_actor_requests_duration,
-            cache_actor_timeouts,
+            schema_id_cache_hits,
+            schema_id_cache_misses,
+            yang_schema_requests_duration,
+            yang_schema_timeouts,
             schema_registry_registrations,
             schema_registration_errors,
             schema_fallbacks,
@@ -379,9 +379,9 @@ pub enum KafkaYangPublisherActorError<E: std::error::Error> {
     #[strum(to_string = "YangConverterError: {0}")]
     YangConverterError(E),
 
-    /// Error sending cache lookup request to SchemaCache Actor
-    #[strum(to_string = "CacheLookupError")]
-    CacheLookupError,
+    /// Error sending lookup request to the YANG schema actor
+    #[strum(to_string = "YangSchemaLookupError")]
+    YangSchemaLookupError,
 
     /// YANG Library schema construction error
     #[strum(to_string = "YANG Library Schema Construction Error: {0}")]
@@ -395,9 +395,9 @@ pub enum KafkaYangPublisherActorError<E: std::error::Error> {
     #[strum(to_string = "Schema Registration Error: {0}")]
     SchemaRegistrationError(String),
 
-    /// YANG Library Cache Error
-    #[strum(to_string = "YANG Library Cache Error: {0}")]
-    YangLibraryCacheError(YangLibraryCacheError),
+    /// YANG Library Store Error
+    #[strum(to_string = "YANG Library Store Error: {0}")]
+    YangLibraryStoreError(YangLibraryStoreError),
 
     #[strum(to_string = "YANG Library Schema Loading Error: {0}")]
     SchemaLoadingError(SchemaLoadingError),
@@ -411,11 +411,11 @@ impl<E: std::error::Error> From<KafkaError> for KafkaYangPublisherActorError<E> 
     }
 }
 
-impl<E: std::error::Error> From<async_channel::SendError<CacheLookupCommand>>
+impl<E: std::error::Error> From<async_channel::SendError<YangSchemaLookupCommand>>
     for KafkaYangPublisherActorError<E>
 {
-    fn from(_e: async_channel::SendError<CacheLookupCommand>) -> Self {
-        Self::CacheLookupError
+    fn from(_e: async_channel::SendError<YangSchemaLookupCommand>) -> Self {
+        Self::YangSchemaLookupError
     }
 }
 
@@ -431,9 +431,9 @@ impl<E: std::error::Error> From<DependencyError> for KafkaYangPublisherActorErro
     }
 }
 
-impl<E: std::error::Error> From<YangLibraryCacheError> for KafkaYangPublisherActorError<E> {
-    fn from(e: YangLibraryCacheError) -> Self {
-        Self::YangLibraryCacheError(e)
+impl<E: std::error::Error> From<YangLibraryStoreError> for KafkaYangPublisherActorError<E> {
+    fn from(e: YangLibraryStoreError) -> Self {
+        Self::YangLibraryStoreError(e)
     }
 }
 
@@ -479,7 +479,7 @@ where
     /// Throttles the missing content ID warning per subscription (peer IP,
     /// subscription ID) rather than logging it per message
     missing_content_id_warnings: WarnThrottle<(IpAddr, SubscriptionId)>,
-    cache_req_tx: async_channel::Sender<CacheLookupCommand>,
+    yang_schema_req_tx: async_channel::Sender<YangSchemaLookupCommand>,
     _phantom: std::marker::PhantomData<(T, E)>,
 }
 
@@ -519,7 +519,7 @@ where
         custom_schemas: HashMap<IpNet, YangLibraryReference>,
         msg_recv: async_channel::Receiver<T>,
         stats: KafkaYangPublisherStats,
-        cache_req_tx: async_channel::Sender<CacheLookupCommand>,
+        yang_schema_req_tx: async_channel::Sender<YangSchemaLookupCommand>,
     ) -> Result<Self, KafkaYangPublisherActorError<E>> {
         let producer = Self::get_producer(&stats, &config)?;
 
@@ -587,7 +587,7 @@ where
             extension_yang_library,
             schema_id_cache,
             missing_content_id_warnings: WarnThrottle::new(MISSING_CONTENT_ID_WARN_INTERVAL),
-            cache_req_tx,
+            yang_schema_req_tx,
             _phantom: std::marker::PhantomData,
         })
     }
@@ -676,7 +676,7 @@ where
 
         // Check if we already have this schema registered
         if let Some(&schema_id) = self.schema_id_cache.get(id) {
-            self.stats.cache_hits.add(1, &tags);
+            self.stats.schema_id_cache_hits.add(1, &tags);
             trace!(
                 peer_ip=%subscription_info.peer_ip(),
                 subscription_id=subscription_info.id(),
@@ -689,16 +689,16 @@ where
 
             return Ok(Some(schema_id));
         }
-        self.stats.cache_misses.add(1, &tags);
+        self.stats.schema_id_cache_misses.add(1, &tags);
 
-        // Request schema from SchemaCache Actor
+        // Request schema from the YANG schema actor
         // (with timeout to prevent hanging)
         let (response_tx, response_rx) = oneshot::channel();
-        let cache_lookup_start = Instant::now();
+        let yang_schema_lookup_start = Instant::now();
 
         if let Err(err) = self
-            .cache_req_tx
-            .send(CacheLookupCommand::LookupByContentIdOneShot {
+            .yang_schema_req_tx
+            .send(YangSchemaLookupCommand::LookupByContentIdOneShot {
                 content_id: id.to_string(),
                 tx: response_tx,
             })
@@ -707,13 +707,13 @@ where
             let mut error_tags = tags.clone();
             error_tags.push(opentelemetry::KeyValue::new(
                 REASON_KEY,
-                <&str>::from(SchemaRegistrationErrorReason::CacheLookupSendFailed),
+                <&str>::from(SchemaRegistrationErrorReason::YangSchemaLookupSendFailed),
             ));
             self.stats.schema_registration_errors.add(1, &error_tags);
 
             tags.push(opentelemetry::KeyValue::new(
                 REASON_KEY,
-                <&str>::from(SchemaFallbackReason::CacheLookupSendFailed),
+                <&str>::from(SchemaFallbackReason::YangSchemaLookupSendFailed),
             ));
             self.stats.schema_fallbacks.add(1, &tags);
 
@@ -736,25 +736,27 @@ where
                 let mut outcome_tags = tags.clone();
                 outcome_tags.push(opentelemetry::KeyValue::new(
                     OUTCOME_KEY,
-                    <&str>::from(CacheActorRequestOutcome::Success),
+                    <&str>::from(YangSchemaRequestOutcome::Success),
                 ));
-                self.stats
-                    .cache_actor_requests_duration
-                    .record(cache_lookup_start.elapsed().as_secs_f64(), &outcome_tags);
+                self.stats.yang_schema_requests_duration.record(
+                    yang_schema_lookup_start.elapsed().as_secs_f64(),
+                    &outcome_tags,
+                );
                 (content_id, yang_lib_ref)
             }
             Ok(Ok((content_id, None))) => {
                 let mut outcome_tags = tags.clone();
                 outcome_tags.push(opentelemetry::KeyValue::new(
                     OUTCOME_KEY,
-                    <&str>::from(CacheActorRequestOutcome::NotFound),
+                    <&str>::from(YangSchemaRequestOutcome::NotFound),
                 ));
-                self.stats
-                    .cache_actor_requests_duration
-                    .record(cache_lookup_start.elapsed().as_secs_f64(), &outcome_tags);
+                self.stats.yang_schema_requests_duration.record(
+                    yang_schema_lookup_start.elapsed().as_secs_f64(),
+                    &outcome_tags,
+                );
                 tags.push(opentelemetry::KeyValue::new(
                     REASON_KEY,
-                    <&str>::from(SchemaFallbackReason::NotFoundInCache),
+                    <&str>::from(SchemaFallbackReason::NotFoundInYangSchemaStore),
                 ));
                 self.stats.schema_fallbacks.add(1, &tags);
                 warn!(
@@ -767,14 +769,15 @@ where
                 let mut outcome_tags = tags.clone();
                 outcome_tags.push(opentelemetry::KeyValue::new(
                     OUTCOME_KEY,
-                    <&str>::from(CacheActorRequestOutcome::ChannelClosed),
+                    <&str>::from(YangSchemaRequestOutcome::ChannelClosed),
                 ));
-                self.stats
-                    .cache_actor_requests_duration
-                    .record(cache_lookup_start.elapsed().as_secs_f64(), &outcome_tags);
+                self.stats.yang_schema_requests_duration.record(
+                    yang_schema_lookup_start.elapsed().as_secs_f64(),
+                    &outcome_tags,
+                );
                 tags.push(opentelemetry::KeyValue::new(
                     REASON_KEY,
-                    <&str>::from(SchemaFallbackReason::CacheChannelClosed),
+                    <&str>::from(SchemaFallbackReason::YangSchemaChannelClosed),
                 ));
                 self.stats.schema_fallbacks.add(1, &tags);
                 warn!(
@@ -784,18 +787,19 @@ where
                 return Ok(self.default_schema_id);
             }
             Err(_) => {
-                self.stats.cache_actor_timeouts.add(1, &tags);
+                self.stats.yang_schema_timeouts.add(1, &tags);
                 let mut outcome_tags = tags.clone();
                 outcome_tags.push(opentelemetry::KeyValue::new(
                     OUTCOME_KEY,
-                    <&str>::from(CacheActorRequestOutcome::Timeout),
+                    <&str>::from(YangSchemaRequestOutcome::Timeout),
                 ));
-                self.stats
-                    .cache_actor_requests_duration
-                    .record(cache_lookup_start.elapsed().as_secs_f64(), &outcome_tags);
+                self.stats.yang_schema_requests_duration.record(
+                    yang_schema_lookup_start.elapsed().as_secs_f64(),
+                    &outcome_tags,
+                );
                 tags.push(opentelemetry::KeyValue::new(
                     REASON_KEY,
-                    <&str>::from(SchemaFallbackReason::CacheLookupTimeout),
+                    <&str>::from(SchemaFallbackReason::YangSchemaLookupTimeout),
                 ));
                 self.stats.schema_fallbacks.add(1, &tags);
                 warn!(
@@ -806,7 +810,7 @@ where
             }
         };
 
-        // Handle schema_cache response, extend and register schema
+        // Handle YANG schema actor response, extend and register schema
         let mut schemas = yang_lib_ref.load_schemas().inspect_err(|_| {
             tags.push(opentelemetry::KeyValue::new(
                 REASON_KEY,
@@ -1075,7 +1079,7 @@ where
         custom_schemas: HashMap<IpNet, YangLibraryReference>,
         msg_recv: async_channel::Receiver<T>,
         stats: either::Either<opentelemetry::metrics::Meter, KafkaYangPublisherStats>,
-        cache_req_tx: async_channel::Sender<CacheLookupCommand>,
+        yang_schema_req_tx: async_channel::Sender<YangSchemaLookupCommand>,
     ) -> Result<(JoinHandle<anyhow::Result<String>>, Self), KafkaYangPublisherActorError<E>> {
         let (cmd_tx, cmd_rx) = mpsc::channel(10);
         let stats = match stats {
@@ -1088,7 +1092,7 @@ where
             custom_schemas,
             msg_recv,
             stats,
-            cache_req_tx,
+            yang_schema_req_tx,
         )
         .await?;
         let join_handle = tokio::spawn(actor.run());

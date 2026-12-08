@@ -27,15 +27,15 @@
 //! use netcalyx_yang_push::validation::ValidationActorHandle;
 //!
 //! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-//! let (rx, tx, cache_cmd_tx) = /* channel setup */;
+//! let (rx, tx, yang_schema_cmd_tx) = /* channel setup */;
 //! let (join_handle, handle) = ValidationActorHandle::new(
-//!     100,          // cache response channel buffer size
+//!     100,          // YANG schema response channel buffer size
 //!     1000,         // max packets buffered per peer
 //!     100,          // max packets buffered per subscription
 //!     true,         // enforce strict validation of anydata nodes
 //!     rx,           // incoming UDP-Notif packets
 //!     tx,           // validated packets output
-//!     cache_cmd_tx, // cache lookup commands
+//!     yang_schema_cmd_tx, // YANG schema lookup commands
 //!     either::Either::Left(meter), // metrics
 //! )?;
 //!
@@ -53,7 +53,7 @@
 //! 1. **Receive**: UDP-Notif packets arrive from the network layer
 //! 2. **Decode**: Extract subscription ID and notification type
 //! 3. **Bootstrap**: `SubscriptionStarted` notifications trigger YANG library
-//!    lookups via the cache actor
+//!    lookups via the YANG schema actor
 //! 4. **Buffer or Validate**:
 //!    - If YANG schema available: Validate and forward
 //!    - If schema pending: Buffer packet until schema arrives
@@ -76,7 +76,7 @@
 //!   - Enforces `max_buffered_packets_per_subscription` limit
 //!
 //! Packets arriving before schemas are loaded are buffered and reprocessed
-//! when the cache actor responds with YANG library references.
+//! when the YANG schema actor responds with YANG library references.
 //!
 //! ### Buffer Limits
 //!
@@ -113,7 +113,8 @@
 //! - **Fatal errors** (shutdown triggers):
 //!   - Input channel closed: Actor terminates gracefully
 //!   - Output channel closed: Actor terminates (backpressure failure)
-//!   - Cache channel closed: Actor terminates (dependency failure)
+//!   - YANG schema response channel closed: Actor terminates (dependency
+//!     failure)
 //!   - Shutdown command received: Graceful termination
 //!
 //! ## Module layout
@@ -126,9 +127,9 @@
 //! - `subscription`: building `SubscriptionInfo` from
 //!   `SubscriptionStarted`/`SubscriptionModified` notifications and
 //!   normalizing/checking their xpath targets.
-//! - `actor`: the tokio actor that feeds packets and cache responses into the
-//!   validator and executes its outcomes (forward downstream or send a cache
-//!   lookup), plus the public [`ValidationActorHandle`].
+//! - `actor`: the tokio actor that feeds packets and YANG schema responses into
+//!   the validator and executes its outcomes (forward downstream or send a YANG
+//!   schema lookup), plus the public [`ValidationActorHandle`].
 //! - `stats`: [`ValidationStats`] and metric attribute helpers.
 
 mod actor;

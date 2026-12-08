@@ -20,7 +20,7 @@ udp_notif:
     - address: "[::]:10000"
       workers: 2
 
-  cache_location: /tmp/netcalyx-udpnotif-telemetry-cache
+  yang_schema_store_path: /tmp/netcalyx-telemetry-yang-schema-store
 
   # Strictly validate anydata nodes against their schema
   anydata_strict_validation: true

@@ -25,7 +25,7 @@ use ipnet::IpNet;
 use netcalyx_bmp_service::supervisor as bmp_supervisor;
 use netcalyx_flow_service::flow_supervisor;
 use netcalyx_udp_notif_service::supervisor as udp_notif_supervisor;
-use netcalyx_yang_push::cache::storage::YangLibraryReference;
+use netcalyx_yang_push::yang_schema::store::YangLibraryReference;
 use serde::Deserialize;
 use serde_with::serde_as;
 use std::collections::HashMap;
@@ -268,8 +268,9 @@ pub struct UdpNotifConfig {
 
     pub listeners: Vec<Binding>,
 
-    /// Location of the cached YANG schemas
-    pub cache_location: String,
+    /// Directory where the YANG schema store persists YANG libraries and
+    /// schemas
+    pub yang_schema_store_path: String,
 
     #[serde(default = "default_max_cached_packets_per_peer")]
     pub max_cached_packets_per_peer: usize,
