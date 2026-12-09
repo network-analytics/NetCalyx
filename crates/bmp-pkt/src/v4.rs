@@ -1,3 +1,4 @@
+// Copyright (C) 2026-present The NetCalyx Authors.
 // Copyright (C) 2022-present The NetGauze Authors.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
@@ -615,6 +616,14 @@ impl RouteMonitoringMessage {
                 unreachable!("This TLV has to be BgpUpdatePdu (enforced by builder)");
             }
         }
+    }
+
+    pub fn into_parts(self) -> (PeerHeader, BgpMessage, Vec<RouteMonitoringTlv>) {
+        let update = match self.update_pdu.value {
+            RouteMonitoringTlvValue::BgpUpdate(update) => update,
+            _ => unreachable!("This TLV has to be BgpUpdatePdu (enforced by builder)"),
+        };
+        (self.peer_header, update, self.tlvs)
     }
 
     pub const fn tlvs(&self) -> &Vec<RouteMonitoringTlv> {

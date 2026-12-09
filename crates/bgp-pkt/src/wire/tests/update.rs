@@ -375,9 +375,9 @@ fn test_bgp_ls_attribute_does_not_swallow_subsequent_attributes() {
     let mut ctx = BgpParsingContext::default();
     let (_, msg) = BgpMessage::from_wire(Span::new(junos_bgp_ls_update), &mut ctx)
         .expect("JunOS-captured BGP-LS UPDATE should parse");
-    let BgpMessage::Update(upd) = msg else {
-        panic!("expected UPDATE, got {msg:?}")
-    };
+    let upd = msg
+        .try_as_update()
+        .expect("JunOS-captured message should be an UPDATE");
 
     let mp_reach_present = upd.path_attributes().iter().any(|pa| {
         matches!(

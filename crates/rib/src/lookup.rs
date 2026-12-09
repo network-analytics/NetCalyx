@@ -133,6 +133,8 @@ pub struct VpnPrefix<P> {
     pub prefix: P,
 }
 
+/// Implements [`LookupFamily`] for a unicast family: a longest-prefix match on
+/// the address within the family's routes.
 macro_rules! unicast_family {
     ($family:ident, $addr:ty, $net:ty, $extra:ty) => {
         impl LookupFamily for family::$family {
@@ -151,6 +153,8 @@ macro_rules! unicast_family {
     };
 }
 
+/// Implements [`LookupFamily`] for a VPN family: the key pairs a route
+/// distinguisher with an address, matched within that RD's routes.
 macro_rules! vpn_family {
     ($family:ident, $addr:ty, $net:ty) => {
         impl LookupFamily for family::$family {
@@ -253,7 +257,7 @@ fn table<'r, F: LookupFamily>(
         context: req.context,
         afi_safi: F::AFI_SAFI,
     };
-    rib.tables.get(&id).map(Arc::as_ref)
+    rib.table(&id).map(Arc::as_ref)
 }
 
 fn find_in<'a, F, T, P, E>(

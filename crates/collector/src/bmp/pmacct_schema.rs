@@ -1,3 +1,4 @@
+// Copyright (C) 2026-present The NetCalyx Authors.
 // Copyright (C) 2026-present The NetGauze Authors.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
@@ -1285,9 +1286,8 @@ fn convert_route_monitoring(
     ctx: &PmacctConversionContext,
 ) -> Result<Vec<PmacctBmpMessage>, PmacctBmpConversionError> {
     // Only BGP Update messages are valid inside a Route Monitoring message.
-    let update = match bgp_update {
-        BgpMessage::Update(u) => u,
-        _ => return Ok(vec![]),
+    let Some(update) = bgp_update.try_as_update_ref() else {
+        return Ok(vec![]);
     };
 
     let timestamp = peer_header_ts(ph)?;

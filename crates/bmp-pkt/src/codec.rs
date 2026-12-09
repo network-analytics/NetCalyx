@@ -739,9 +739,7 @@ mod tests {
             assert!(remaining.is_empty());
             assert_eq!(parsed, message);
 
-            let BgpMessage::Update(update) = message else {
-                unreachable!()
-            };
+            let update = message.try_as_update().unwrap();
             let mut wire = Vec::new();
             update.write(&mut wire).unwrap();
             let parsed_result: nom::IResult<
