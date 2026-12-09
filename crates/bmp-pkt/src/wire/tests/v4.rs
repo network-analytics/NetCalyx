@@ -49,7 +49,8 @@ use netcalyx_bgp_pkt::wire::deserializer::{
 use netcalyx_iana::address_family::AddressType;
 use netcalyx_parse_utils::Span;
 use netcalyx_parse_utils::test_helpers::{
-    test_parse_error_with_one_input, test_parsed_completely_with_one_input, test_write,
+    test_parse_error, test_parse_error_with_one_input, test_parsed_completely,
+    test_parsed_completely_with_one_input, test_parsed_completely_with_two_inputs, test_write,
 };
 use nom::error::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -965,4 +966,145 @@ fn test_bmp_experimental() -> Result<(), BmpMessageWritingError> {
     test_write(&good_254, &good_254_wire)?;
 
     Ok(())
+}
+
+#[test]
+fn test_rx_peer_address_parsing() {
+    let ipv6 = std::net::Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 1);
+    let ipv6_bytes = ipv6.octets().to_vec();
+
+    let cases: Vec<(Vec<u8>, RxPeerAddress)> = vec![
+        (vec![0x01], RxPeerAddress::SelfOriginated),
+        (
+            vec![0x02, 192, 0, 2, 1],
+            RxPeerAddress::Ipv4(Ipv4Addr::new(192, 0, 2, 1)),
+        ),
+        (
+            [vec![0x03], ipv6_bytes.clone()].concat(),
+            RxPeerAddress::Ipv6(ipv6),
+        ),
+        (
+            [vec![0x04], ipv6_bytes.clone(), vec![0x00, 0x00, 0x00, 0x02]].concat(),
+            RxPeerAddress::Ipv6WithInterfaceId {
+                address: ipv6,
+                interface_id: vec![0x00, 0x00, 0x00, 0x02],
+            },
+        ),
+        (
+            [vec![0x05], ipv6_bytes.clone(), b"eth0".to_vec()].concat(),
+            RxPeerAddress::Ipv6WithInterfaceName {
+                address: ipv6,
+                interface_name: "eth0".to_string(),
+            },
+        ),
+    ];
+
+    for (wire, expected) in &cases {
+        test_parsed_completely::<RxPeerAddress, LocatedRxPeerAddressParsingError<'_>>(
+            wire, expected,
+        );
+    }
+}
+
+/// Span positioned right after the 1-byte Address Type, which is where
+/// the parser reports its errors
+fn span_after_address_type(wire: &[u8]) -> Span<'_> {
+    let (rest, _) =
+        nom::number::complete::be_u8::<_, nom::error::Error<Span<'_>>>(Span::new(wire)).unwrap();
+    rest
+}
+
+#[test]
+fn test_rx_peer_address_parsing_errors() {
+    // Address type 0 (reserved) and 6 (undefined) must be rejected
+    for address_type in [0x00u8, 0x06] {
+        let wire = [address_type];
+        let expected = LocatedRxPeerAddressParsingError::new(
+            span_after_address_type(&wire),
+            RxPeerAddressParsingError::UndefinedAddressType(address_type),
+        );
+        test_parse_error::<RxPeerAddress, LocatedRxPeerAddressParsingError<'_>>(&wire, &expected);
+    }
+
+    // IPv4 address with only 3 bytes instead of 4
+    let wire = [0x02, 192, 0, 2];
+    let expected = LocatedRxPeerAddressParsingError::new(
+        span_after_address_type(&wire),
+        RxPeerAddressParsingError::BadLength {
+            address_type: 2,
+            length: 3,
+        },
+    );
+    test_parse_error::<RxPeerAddress, LocatedRxPeerAddressParsingError<'_>>(&wire, &expected);
+}
+
+#[test]
+fn test_loc_peer_tlvs() -> Result<(), crate::wire::serializer::v4::RouteMonitoringTlvWritingError> {
+    // Layout: type (2) | length (2, excludes index) | index (2) | value
+    let cases: Vec<(Vec<u8>, RouteMonitoringTlv)> = vec![
+        (
+            vec![0x00, 0x08, 0x00, 0x05, 0x00, 0x00, 0x02, 192, 0, 2, 1],
+            RouteMonitoringTlv::build(
+                0,
+                RouteMonitoringTlvValue::RxPeerAddress(RxPeerAddress::Ipv4(Ipv4Addr::new(
+                    192, 0, 2, 1,
+                ))),
+            )
+            .unwrap(),
+        ),
+        (
+            vec![0x00, 0x09, 0x00, 0x03, 0x00, 0x00, b'C', b'1', b'0'],
+            RouteMonitoringTlv::build(0, RouteMonitoringTlvValue::OriginVrf("C10".to_string()))
+                .unwrap(),
+        ),
+        (
+            vec![0x00, 0x0a, 0x00, 0x01, 0x00, 0x00, b'A'],
+            RouteMonitoringTlv::build(0, RouteMonitoringTlvValue::PreviousVrf("A".to_string()))
+                .unwrap(),
+        ),
+        (
+            vec![0x00, 0x0b, 0x00, 0x04, 0x00, 0x00, 0x01, b'B', 0x01, b'A'],
+            RouteMonitoringTlv::build(
+                0,
+                RouteMonitoringTlvValue::PreviousVrfSequence(vec![
+                    "B".to_string(),
+                    "A".to_string(),
+                ]),
+            )
+            .unwrap(),
+        ),
+    ];
+
+    for (wire, expected) in &cases {
+        test_parsed_completely_with_two_inputs::<
+            RouteMonitoringTlv,
+            &mut BgpParsingContext,
+            bool,
+            LocatedRouteMonitoringTlvParsingError<'_>,
+        >(wire, &mut BgpParsingContext::default(), false, expected);
+        test_write(expected, wire)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn test_loc_peer_tlvs_bad_data() {
+    use netcalyx_parse_utils::ReadablePduWithTwoInputs;
+
+    let bad_wires: Vec<Vec<u8>> = vec![
+        // Origin VRF with invalid UTF-8
+        vec![0x00, 0x09, 0x00, 0x01, 0x00, 0x00, 0xff],
+        // Previous VRF Sequence: entry says 5 bytes but only 2 are left
+        vec![0x00, 0x0b, 0x00, 0x03, 0x00, 0x00, 0x05, b'B', b'A'],
+    ];
+
+    for wire in &bad_wires {
+        let mut ctx = BgpParsingContext::default();
+        let parsed: nom::IResult<
+            Span<'_>,
+            RouteMonitoringTlv,
+            LocatedRouteMonitoringTlvParsingError<'_>,
+        > = RouteMonitoringTlv::from_wire(Span::new(wire), &mut ctx, false);
+        assert!(parsed.is_err(), "bad wire was accepted: {wire:?}");
+    }
 }
