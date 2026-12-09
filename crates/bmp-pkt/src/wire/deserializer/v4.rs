@@ -37,8 +37,9 @@ use netcalyx_parse_utils::{
 use netcalyx_serde_macros::LocatedError;
 use nom::IResult;
 use nom::error::{ErrorKind, FromExternalError};
-use nom::number::complete::{be_u8, be_u16, be_u32};
+use nom::number::complete::{be_u8, be_u16, be_u32, be_u128};
 use serde::{Deserialize, Serialize};
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::string::FromUtf8Error;
 
 #[derive(LocatedError, PartialEq, Clone, Debug, Serialize, Deserialize)]
@@ -280,6 +281,7 @@ pub enum RouteMonitoringTlvParsingError {
     /// neither of which is an NLRI.
     InvalidGroupMemberIndex,
     PathMarking(#[from_located(module = "self")] PathMarkingParsingError),
+    RxPeerAddress(#[from_located(module = "self")] RxPeerAddressParsingError),
 }
 
 impl<'a> FromExternalError<Span<'a>, FromUtf8Error> for LocatedRouteMonitoringTlvParsingError<'a> {
@@ -370,6 +372,38 @@ impl<'a>
                 v4::RouteMonitoringTlvType::PathMarking => {
                     let (_, path_marking) = parse_into_located(data)?;
                     v4::RouteMonitoringTlvValue::PathMarking(path_marking)
+                }
+                v4::RouteMonitoringTlvType::RxPeerAddress => {
+                    let (_, addr) = parse_into_located(data)?;
+                    v4::RouteMonitoringTlvValue::RxPeerAddress(addr)
+                }
+                v4::RouteMonitoringTlvType::OriginVrf => {
+                    let (_, str) = nom::combinator::map_res(
+                        nom::bytes::complete::take(tlv_length),
+                        |x: Span<'_>| String::from_utf8(x.to_vec()),
+                    )(data)?;
+                    v4::RouteMonitoringTlvValue::OriginVrf(str)
+                }
+                v4::RouteMonitoringTlvType::PreviousVrf => {
+                    let (_, str) = nom::combinator::map_res(
+                        nom::bytes::complete::take(tlv_length),
+                        |x: Span<'_>| String::from_utf8(x.to_vec()),
+                    )(data)?;
+                    v4::RouteMonitoringTlvValue::PreviousVrf(str)
+                }
+                v4::RouteMonitoringTlvType::PreviousVrfSequence => {
+                    let mut names = Vec::new();
+                    let mut rest = data;
+                    while !rest.is_empty() {
+                        let (tmp, name_len) = be_u8(rest)?;
+                        let (tmp, name) = nom::combinator::map_res(
+                            nom::bytes::complete::take(name_len),
+                            |x: Span<'_>| String::from_utf8(x.to_vec()),
+                        )(tmp)?;
+                        names.push(name);
+                        rest = tmp;
+                    }
+                    v4::RouteMonitoringTlvValue::PreviousVrfSequence(names)
                 }
             },
             None => v4::RouteMonitoringTlvValue::Unknown {
@@ -469,5 +503,93 @@ impl<'a> ReadablePdu<'a, LocatedPathMarkingParsingError<'a>> for v4::PathMarking
                 reason_code.map(v4::PathMarkingReason::from_code),
             ),
         ))
+    }
+}
+
+#[derive(LocatedError, PartialEq, Clone, Debug, Serialize, Deserialize, Eq)]
+pub enum RxPeerAddressParsingError {
+    #[serde(with = "ErrorKindSerdeDeref")]
+    NomError(#[from_nom] ErrorKind),
+    UndefinedAddressType(u8),
+    BadLength {
+        address_type: u8,
+        length: usize,
+    },
+    FromUtf8Error(String),
+}
+
+impl<'a> ReadablePdu<'a, LocatedRxPeerAddressParsingError<'a>> for v4::RxPeerAddress {
+    fn from_wire(buf: Span<'a>) -> IResult<Span<'a>, Self, LocatedRxPeerAddressParsingError<'a>>
+    where
+        Self: Sized,
+    {
+        let (buf, address_type) = be_u8(buf)?;
+        let bad_length = |span: Span<'a>| {
+            nom::Err::Error(LocatedRxPeerAddressParsingError::new(
+                span,
+                RxPeerAddressParsingError::BadLength {
+                    address_type,
+                    length: span.len(),
+                },
+            ))
+        };
+
+        match address_type {
+            1 => {
+                if !buf.is_empty() {
+                    return Err(bad_length(buf));
+                }
+                Ok((buf, v4::RxPeerAddress::SelfOriginated))
+            }
+            2 => {
+                if buf.len() != 4 {
+                    return Err(bad_length(buf));
+                }
+                let (buf, ip) = be_u32(buf)?;
+                Ok((buf, v4::RxPeerAddress::Ipv4(Ipv4Addr::from(ip))))
+            }
+            3 => {
+                if buf.len() != 16 {
+                    return Err(bad_length(buf));
+                }
+                let (buf, ip) = be_u128(buf)?;
+                Ok((buf, v4::RxPeerAddress::Ipv6(Ipv6Addr::from(ip))))
+            }
+            4 | 5 => {
+                if buf.len() < 16 {
+                    return Err(bad_length(buf));
+                }
+                let (buf, ip) = be_u128(buf)?;
+                let address = Ipv6Addr::from(ip);
+                let (buf, extra) = nom::bytes::complete::take(buf.len())(buf)?;
+                if address_type == 4 {
+                    Ok((
+                        buf,
+                        v4::RxPeerAddress::Ipv6WithInterfaceId {
+                            address,
+                            interface_id: extra.to_vec(),
+                        },
+                    ))
+                } else {
+                    let interface_name = String::from_utf8(extra.to_vec()).map_err(|err| {
+                        nom::Err::Error(LocatedRxPeerAddressParsingError::new(
+                            extra,
+                            RxPeerAddressParsingError::FromUtf8Error(err.to_string()),
+                        ))
+                    })?;
+                    Ok((
+                        buf,
+                        v4::RxPeerAddress::Ipv6WithInterfaceName {
+                            address,
+                            interface_name,
+                        },
+                    ))
+                }
+            }
+            _ => Err(nom::Err::Error(LocatedRxPeerAddressParsingError::new(
+                buf,
+                RxPeerAddressParsingError::UndefinedAddressType(address_type),
+            ))),
+        }
     }
 }

@@ -22,6 +22,7 @@ use netcalyx_bgp_pkt::BgpMessage;
 use netcalyx_bgp_pkt::capabilities::BgpCapability;
 use netcalyx_bgp_pkt::iana::BgpMessageType;
 use serde::{Deserialize, Serialize};
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::num::NonZeroU16;
 use strum_macros::{Display, FromRepr};
 
@@ -277,6 +278,20 @@ impl RouteMonitoringTlv {
                     return Err(RouteMonitoringTlvError::VrfTableNameStringIsTooLong(len));
                 }
             }
+            RouteMonitoringTlvValue::OriginVrf(str) | RouteMonitoringTlvValue::PreviousVrf(str) => {
+                if str.len() > 255 {
+                    return Err(RouteMonitoringTlvError::VrfTableNameStringIsTooLong(
+                        str.len(),
+                    ));
+                }
+            }
+            RouteMonitoringTlvValue::PreviousVrfSequence(names) => {
+                if let Some(name) = names.iter().find(|x| x.len() > 255) {
+                    return Err(RouteMonitoringTlvError::VrfTableNameStringIsTooLong(
+                        name.len(),
+                    ));
+                }
+            }
             RouteMonitoringTlvValue::BgpUpdate(update_pdu)
                 if update_pdu.get_type() != BgpMessageType::Update =>
             {
@@ -305,6 +320,18 @@ impl RouteMonitoringTlv {
             RouteMonitoringTlvValue::PathMarking(..) => {
                 Either::Left(RouteMonitoringTlvType::PathMarking)
             }
+            RouteMonitoringTlvValue::RxPeerAddress(_) => {
+                Either::Left(RouteMonitoringTlvType::RxPeerAddress)
+            }
+            RouteMonitoringTlvValue::OriginVrf(_) => {
+                Either::Left(RouteMonitoringTlvType::OriginVrf)
+            }
+            RouteMonitoringTlvValue::PreviousVrf(_) => {
+                Either::Left(RouteMonitoringTlvType::PreviousVrf)
+            }
+            RouteMonitoringTlvValue::PreviousVrfSequence(_) => {
+                Either::Left(RouteMonitoringTlvType::PreviousVrfSequence)
+            }
             RouteMonitoringTlvValue::Unknown { code, .. } => Either::Right(code),
         }
     }
@@ -328,6 +355,12 @@ pub enum RouteMonitoringTlvType {
     VrfTableName = 3,
     BgpUpdatePdu = 4,
     PathMarking = 5,
+
+    // Loc-Peer draft (TBD1-TBD4), temporary code points
+    RxPeerAddress = 8,
+    OriginVrf = 9,
+    PreviousVrf = 10,
+    PreviousVrfSequence = 11,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -339,7 +372,40 @@ pub enum RouteMonitoringTlvValue {
     VrfTableName(String),
     BgpUpdate(BgpMessage),
     PathMarking(PathMarking),
+    RxPeerAddress(RxPeerAddress),
+    OriginVrf(String),
+    PreviousVrf(String),
+    PreviousVrfSequence(Vec<String>),
     Unknown { code: u16, value: Vec<u8> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "fuzz", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub enum RxPeerAddress {
+    SelfOriginated,
+    Ipv4(Ipv4Addr),
+    Ipv6(Ipv6Addr),
+    Ipv6WithInterfaceId {
+        address: Ipv6Addr,
+        interface_id: Vec<u8>,
+    },
+    Ipv6WithInterfaceName {
+        address: Ipv6Addr,
+        interface_name: String,
+    },
+}
+
+impl RxPeerAddress {
+    pub const fn address_type(&self) -> u8 {
+        match self {
+            Self::SelfOriginated => 1,
+            Self::Ipv4(_) => 2,
+            Self::Ipv6(_) => 3,
+            Self::Ipv6WithInterfaceId { .. } => 4,
+            Self::Ipv6WithInterfaceName { .. } => 5,
+        }
+    }
 }
 
 /// Path Status TLV [draft-ietf-grow-bmp-path-marking-tlv](https://datatracker.ietf.org/doc/html/draft-ietf-grow-bmp-path-marking-tlv)
