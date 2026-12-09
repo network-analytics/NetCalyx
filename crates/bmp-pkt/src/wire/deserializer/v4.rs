@@ -276,6 +276,9 @@ pub enum RouteMonitoringTlvParsingError {
         BgpCapabilityParsingError,
     ),
     InvalidRouteMonitoringTlv(v4::RouteMonitoringTlvError),
+    /// A group TLV lists 0 (the whole message) or a value above 15 bits,
+    /// neither of which is an NLRI.
+    InvalidGroupMemberIndex,
     PathMarking(#[from_located(module = "self")] PathMarkingParsingError),
 }
 
@@ -309,6 +312,7 @@ impl<'a>
         let input = buf;
         let (span, tlv_length) = be_u16(span)?;
         let (span, index) = be_u16(span)?;
+        let index = v4::RouteMonitoringTlvIndex::from(index);
         if buf.len() < tlv_length as usize {
             return Err(nom::Err::Error(LocatedRouteMonitoringTlvParsingError::new(
                 input,
@@ -334,8 +338,18 @@ impl<'a>
                     v4::RouteMonitoringTlvValue::BgpUpdate(pdu)
                 }
                 v4::RouteMonitoringTlvType::GroupTlv => {
-                    let (_, values) = nom::multi::many0(be_u16)(data)?;
-                    v4::RouteMonitoringTlvValue::GroupTlv(values)
+                    let (_, positions) = nom::multi::many0(be_u16)(data)?;
+                    let members = positions
+                        .into_iter()
+                        .map(|position| v4::NlriIndex::try_from(position).ok())
+                        .collect::<Option<Vec<_>>>()
+                        .ok_or_else(|| {
+                            nom::Err::Error(LocatedRouteMonitoringTlvParsingError::new(
+                                buf,
+                                RouteMonitoringTlvParsingError::InvalidGroupMemberIndex,
+                            ))
+                        })?;
+                    v4::RouteMonitoringTlvValue::GroupTlv(members)
                 }
                 v4::RouteMonitoringTlvType::StatelessParsing => {
                     let (_, bgp_capability) = parse_into_located(data)?;
