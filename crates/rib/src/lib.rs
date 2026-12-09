@@ -20,6 +20,7 @@
 //! peer address resolution, and LPM lookup.
 
 pub mod attrs;
+pub mod ingest;
 pub mod interner;
 pub mod lookup;
 pub mod model;

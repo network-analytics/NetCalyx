@@ -1,3 +1,4 @@
+// Copyright (C) 2026-present The NetCalyx Authors.
 // Copyright (C) 2022-present The NetGauze Authors.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
@@ -347,10 +348,7 @@ fn route_monitoring_mp_reach_address_type(msg: &BmpMessage) -> Option<AddressTyp
         BmpMessage::V4(v4::BmpMessageValue::RouteMonitoring(rm)) => rm.update_message(),
         _ => return None,
     };
-    let update = match bgp {
-        netcalyx_bgp_pkt::BgpMessage::Update(u) => u,
-        _ => return None,
-    };
+    let update = bgp.try_as_update_ref()?;
     for attr in update.path_attributes() {
         if let PathAttributeValue::MpReach(mp) = attr.value() {
             return mp.address_type().ok();
@@ -366,9 +364,8 @@ fn v4_route_monitoring_has_withdraw(msg: &BmpMessage) -> bool {
         BmpMessage::V4(v4::BmpMessageValue::RouteMonitoring(rm)) => rm,
         _ => return false,
     };
-    let update = match rm.update_message() {
-        netcalyx_bgp_pkt::BgpMessage::Update(u) => u,
-        _ => return false,
+    let Some(update) = rm.update_message().try_as_update_ref() else {
+        return false;
     };
     if !update.withdraw_routes().is_empty() {
         return true;
@@ -386,9 +383,8 @@ fn v4_route_monitoring_has_add_path(msg: &BmpMessage) -> bool {
         BmpMessage::V4(v4::BmpMessageValue::RouteMonitoring(rm)) => rm,
         _ => return false,
     };
-    let update = match rm.update_message() {
-        netcalyx_bgp_pkt::BgpMessage::Update(u) => u,
-        _ => return false,
+    let Some(update) = rm.update_message().try_as_update_ref() else {
+        return false;
     };
     update.nlri().iter().any(|n| n.path_id().is_some())
 }

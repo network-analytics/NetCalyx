@@ -52,7 +52,7 @@ use crate::attrs::RouteAttributes;
 use crate::interner::{AttrInterner, WeakAttrStore};
 use crate::peers::PeerIndex;
 use crate::types::{
-    AfiSafiType, LabeledRouteExtra, RibContext, RibView, TableId, normalize_peer_key,
+    AfiSafiType, LabeledRouteExtra, RibContext, RibView, RouterId, TableId, normalize_peer_key,
 };
 
 /// Order in which views are stored; also the index of each [`RibView`].
@@ -148,8 +148,8 @@ impl PeerTable {
 /// Main RIB store: maps router IPs to their RIBs.
 #[derive(Default)]
 pub struct RibStore<I: AttrInterner = WeakAttrStore> {
-    pub attr_store: I,
-    pub ribs: FxHashMap<IpAddr, Arc<RouterRib>>,
+    pub(crate) attr_store: I,
+    pub ribs: FxHashMap<RouterId, Arc<RouterRib>>,
 }
 
 /// Per-router RIB.
@@ -161,8 +161,9 @@ pub struct RibStore<I: AttrInterner = WeakAttrStore> {
 pub struct RouterRib {
     /// Resolves a neighbor address to its peer(s), scoped by RIB context (RD).
     pub peer_index: PeerIndex<(RibContext, IpAddr), PeerId>,
-    /// A single flat map of every table the router has
-    pub tables: FxHashMap<TableId, Arc<AfiSafiTable>>,
+    /// A single flat map of every table the router has. Private so each
+    /// table stays stored under the AFI-SAFI it actually holds.
+    tables: FxHashMap<TableId, Arc<AfiSafiTable>>,
     /// Peers known to this router, interned to router-local ids.
     pub peers: PeerTable,
 }
@@ -212,6 +213,50 @@ impl RouterRib {
         };
         self.tables.insert(table_id, Arc::new(table));
         table_id
+    }
+
+    /// The table with `id`, if the router has one.
+    pub fn table(&self, id: &TableId) -> Option<&Arc<AfiSafiTable>> {
+        self.tables.get(id)
+    }
+
+    /// Every table the router has.
+    pub fn tables(&self) -> impl Iterator<Item = (&TableId, &Arc<AfiSafiTable>)> {
+        self.tables.iter()
+    }
+
+    pub fn table_count(&self) -> usize {
+        self.tables.len()
+    }
+
+    /// Slot of an existing table, for copy-on-write by the caller.
+    pub(crate) fn table_slot_mut(&mut self, id: &TableId) -> Option<&mut Arc<AfiSafiTable>> {
+        self.tables.get_mut(id)
+    }
+
+    /// Slot of the `(context, afi_safi)` table, created by `make` if absent.
+    /// `make` must build a table of `afi_safi`.
+    pub(crate) fn table_slot_or_insert_with(
+        &mut self,
+        context: RibContext,
+        afi_safi: AfiSafiType,
+        make: impl FnOnce() -> AfiSafiTable,
+    ) -> &mut Arc<AfiSafiTable> {
+        let slot = self
+            .tables
+            .entry(TableId { context, afi_safi })
+            .or_insert_with(|| Arc::new(make()));
+        debug_assert_eq!(slot.afi_safi_type(), afi_safi);
+        slot
+    }
+
+    /// Clears the loc-rib view of every table in `context`.
+    pub(crate) fn clear_loc_rib(&mut self, context: RibContext) {
+        for (id, table) in &mut self.tables {
+            if id.context == context {
+                Arc::make_mut(table).clear_loc_rib();
+            }
+        }
     }
 }
 
@@ -634,6 +679,9 @@ impl<P: Prefix + Clone> RibTable for VpnRoutes<P> {
 
 // AfiSafiTable helpers
 
+/// Runs `$body` with `$f` bound to the inner [`AfiSafiRib`] of whichever
+/// [`AfiSafiTable`] variant `$self` is, so family-agnostic methods are written
+/// once.
 macro_rules! with_rib {
     ($self:expr, $f:ident => $body:expr) => {
         match $self {
