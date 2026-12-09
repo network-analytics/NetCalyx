@@ -1,3 +1,4 @@
+// Copyright (C) 2026-present The NetCalyx Authors.
 // Copyright (C) 2022-present The NetGauze Authors.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
@@ -199,7 +200,7 @@ impl WritablePdu<RouteMonitoringTlvWritingError> for RouteMonitoringTlv {
             self.get_type().either(|x| x as u16, identity),
             (self.len() - 2) as u16,
         )?;
-        writer.write_u16::<NetworkEndian>(self.index())?;
+        writer.write_u16::<NetworkEndian>(u16::from(self.index()))?;
         self.value().write(writer)?;
         Ok(())
     }
@@ -238,7 +239,7 @@ impl WritablePdu<RouteMonitoringTlvValueWritingError> for RouteMonitoringTlvValu
             RouteMonitoringTlvValue::VrfTableName(str) => writer.write_all(str.as_bytes())?,
             RouteMonitoringTlvValue::GroupTlv(values) => {
                 for value in values {
-                    writer.write_u16::<NetworkEndian>(*value)?
+                    writer.write_u16::<NetworkEndian>(value.get())?
                 }
             }
             RouteMonitoringTlvValue::StatelessParsing(capability) => capability.write(writer)?,

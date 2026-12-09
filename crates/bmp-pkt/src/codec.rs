@@ -691,7 +691,7 @@ mod tests {
                             (!support, support)
                         };
                         v4::RouteMonitoringTlv::build(
-                            0,
+                            v4::RouteMonitoringTlvIndex::Message,
                             v4::RouteMonitoringTlvValue::StatelessParsing(add_path_capability(
                                 send, receive,
                             )),
@@ -828,7 +828,7 @@ mod tests {
                                 add_path_update(Some(42)),
                                 vec![
                                     v4::RouteMonitoringTlv::build(
-                                        0,
+                                        v4::RouteMonitoringTlvIndex::Message,
                                         v4::RouteMonitoringTlvValue::StatelessParsing(
                                             add_path_capability(send, receive),
                                         ),

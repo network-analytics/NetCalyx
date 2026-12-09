@@ -120,12 +120,12 @@ fn test_bmp_v4_route_monitoring() -> Result<(), BmpMessageWritingError> {
             )),
             vec![
                 RouteMonitoringTlv::build(
-                    0,
+                    RouteMonitoringTlvIndex::Message,
                     RouteMonitoringTlvValue::VrfTableName("global".to_string()),
                 )
                 .unwrap(),
                 RouteMonitoringTlv::build(
-                    0,
+                    RouteMonitoringTlvIndex::Message,
                     RouteMonitoringTlvValue::Unknown {
                         code: 9,
                         value: vec![0x00, 0x00, 0x00, 0x0a],
@@ -207,17 +207,21 @@ fn test_bmp_v4_route_monitoring_with_groups() -> Result<(), BmpMessageWritingErr
             )),
             vec![
                 RouteMonitoringTlv::build(
-                    BMPV4_TLV_GROUP_GBIT + 1024,
-                    RouteMonitoringTlvValue::GroupTlv(vec![1, 2, 3, 4]),
+                    RouteMonitoringTlvIndex::Group(GroupIndex::new(1024).unwrap()),
+                    RouteMonitoringTlvValue::GroupTlv(
+                        [1, 2, 3, 4]
+                            .map(|position| NlriIndex::new(position).unwrap())
+                            .to_vec(),
+                    ),
                 )
                 .unwrap(),
                 RouteMonitoringTlv::build(
-                    0,
+                    RouteMonitoringTlvIndex::Message,
                     RouteMonitoringTlvValue::VrfTableName("global".to_string()),
                 )
                 .unwrap(),
                 RouteMonitoringTlv::build(
-                    0,
+                    RouteMonitoringTlvIndex::Message,
                     RouteMonitoringTlvValue::Unknown {
                         code: 9,
                         value: vec![0x00, 0x00, 0x00, 0x0a],
@@ -294,7 +298,7 @@ fn test_bmp_v4_route_monitoring_with_stateless_parsing() -> Result<(), BmpMessag
             )),
             vec![
                 RouteMonitoringTlv::build(
-                    0,
+                    RouteMonitoringTlvIndex::Message,
                     RouteMonitoringTlvValue::StatelessParsing(BgpCapability::AddPath(
                         AddPathCapability::new(vec![AddPathAddressFamily::new(
                             AddressType::Ipv4Unicast,
@@ -362,9 +366,11 @@ fn test_bmp_v4_stateless_multiple_labels_uses_current_direction() {
         ])
         .unwrap(),
     );
-    let stateless_parsing =
-        RouteMonitoringTlv::build(0, RouteMonitoringTlvValue::StatelessParsing(capability))
-            .unwrap();
+    let stateless_parsing = RouteMonitoringTlv::build(
+        RouteMonitoringTlvIndex::Message,
+        RouteMonitoringTlvValue::StatelessParsing(capability),
+    )
+    .unwrap();
     let message = BmpMessage::V4(BmpMessageValue::RouteMonitoring(
         RouteMonitoringMessage::build(peer_header, update, vec![stateless_parsing]).unwrap(),
     ));
@@ -633,12 +639,12 @@ fn test_bmp_v4_path_marking() -> Result<(), BmpMessageWritingError> {
             )),
             vec![
                 RouteMonitoringTlv::build(
-                    0,
+                    RouteMonitoringTlvIndex::Message,
                     RouteMonitoringTlvValue::VrfTableName("C10".to_string()),
                 )
                 .unwrap(),
                 RouteMonitoringTlv::build(
-                    0,
+                    RouteMonitoringTlvIndex::Message,
                     RouteMonitoringTlvValue::PathMarking(PathMarking::new(
                         PathStatus::BEST | PathStatus::PRIMARY,
                         None,
@@ -760,12 +766,12 @@ fn test_bmp_v4_path_marking_invalid_with_reason() -> Result<(), BmpMessageWritin
             )),
             vec![
                 RouteMonitoringTlv::build(
-                    0,
+                    RouteMonitoringTlvIndex::Message,
                     RouteMonitoringTlvValue::VrfTableName("C10".to_string()),
                 )
                 .unwrap(),
                 RouteMonitoringTlv::build(
-                    0,
+                    RouteMonitoringTlvIndex::Message,
                     RouteMonitoringTlvValue::PathMarking(PathMarking::new(
                         PathStatus::INVALID,
                         Some(WellKnownPathMarkingReasonCode::InvalidAsLoop.into()),
