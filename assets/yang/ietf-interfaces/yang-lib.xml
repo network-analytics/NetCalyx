@@ -220,12 +220,6 @@
       <feature>arbitrary-names</feature>
       <feature>pre-provisioning</feature>
       <feature>if-mib</feature>
-      <augmented-by
-        xmlns="urn:ietf:params:xml:ns:yang:ietf-yang-library-augmentedby">
-        ietf-ip</augmented-by>
-      <augmented-by
-        xmlns="urn:ietf:params:xml:ns:yang:ietf-yang-library-augmentedby">
-        ietf-network-instance</augmented-by>
     </module>
     <!-- Augments ietf-interfaces with per-interface IP address
     configuration -->
