@@ -46,10 +46,17 @@ updates:
         patterns:
           - "strum"
           - "strum_macros"
-      tower:
+      http-server:
         patterns:
+          - "axum"
+          - "axum-server"
           - "tower"
           - "tower-service"
+      futures:
+        patterns:
+          - "futures"
+          - "futures-util"
+          - "futures-core"
       arbitrary:
         patterns:
           - "arbitrary"
