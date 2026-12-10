@@ -123,12 +123,12 @@ fn negotiate_multiple_labels(
         return negotiated;
     };
 
-    for local in sent.labels() {
+    for local in sent.labels().iter().filter(|label| label.count() >= 2) {
         let address_type = local.address_type();
         if let Some(remote) = received
             .labels()
             .iter()
-            .find(|remote| remote.address_type() == address_type)
+            .find(|remote| remote.count() >= 2 && remote.address_type() == address_type)
         {
             negotiated
                 .entry(address_type)
@@ -318,8 +318,9 @@ mod tests {
     use crate::*;
     use chrono::TimeZone;
     use netcalyx_bgp_pkt::capabilities::{
-        AddPathAddressFamily, ExtendedNextHopEncoding, ExtendedNextHopEncodingCapability,
-        FourOctetAsCapability, MultiProtocolExtensionsCapability, MultipleLabel,
+        AddPathAddressFamily, AddPathDirection, ExtendedNextHopEncoding,
+        ExtendedNextHopEncodingCapability, FourOctetAsCapability,
+        MultiProtocolExtensionsCapability, MultipleLabel,
     };
     use netcalyx_bgp_pkt::nlri::{
         Ipv4NlriMplsLabelsAddress, Ipv4Unicast, Ipv4UnicastAddress, Ipv6Unicast,
@@ -517,15 +518,28 @@ mod tests {
                 Ipv4Addr::new(192, 0, 2, 1),
                 None,
             );
-            let open = |id, families| {
-                BgpMessage::Open(BgpOpenMessage::new(
-                    64512,
-                    180,
-                    id,
+            let open = |id, send, receive, include_ipv6| {
+                let mut families = Vec::new();
+                if let Some(direction) = AddPathDirection::from_flags(send, receive) {
+                    families.push(AddPathAddressFamily::new(
+                        AddressType::Ipv4Unicast,
+                        direction,
+                    ));
+                }
+                if include_ipv6 {
+                    families.push(AddPathAddressFamily::new(
+                        AddressType::Ipv6Unicast,
+                        AddPathDirection::Both,
+                    ));
+                }
+                let parameters = if families.is_empty() {
+                    vec![]
+                } else {
                     vec![BgpOpenMessageParameter::Capabilities(vec![
-                        BgpCapability::AddPath(AddPathCapability::new(families)),
-                    ])],
-                ))
+                        BgpCapability::AddPath(AddPathCapability::new(families).unwrap()),
+                    ])]
+                };
+                BgpMessage::Open(BgpOpenMessage::new(64512, 180, id, parameters))
             };
             let peer_up = BmpMessage::V3(v3::BmpMessageValue::PeerUpNotification(
                 v3::PeerUpNotificationMessage::build(
@@ -533,24 +547,12 @@ mod tests {
                     Some(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 2))),
                     Some(179),
                     Some(12345),
-                    open(
-                        Ipv4Addr::new(192, 0, 2, 2),
-                        vec![
-                            AddPathAddressFamily::new(
-                                AddressType::Ipv4Unicast,
-                                local_send,
-                                local_receive,
-                            ),
-                            AddPathAddressFamily::new(AddressType::Ipv6Unicast, true, true),
-                        ],
-                    ),
+                    open(Ipv4Addr::new(192, 0, 2, 2), local_send, local_receive, true),
                     open(
                         Ipv4Addr::new(192, 0, 2, 3),
-                        vec![AddPathAddressFamily::new(
-                            AddressType::Ipv4Unicast,
-                            remote_send,
-                            remote_receive,
-                        )],
+                        remote_send,
+                        remote_receive,
+                        false,
                     ),
                     vec![],
                 )
@@ -590,20 +592,23 @@ mod tests {
     #[test]
     fn test_add_path_duplicate_families_are_merged_symmetrically() {
         let family = AddressType::Ipv4Unicast;
-        let send = AddPathAddressFamily::new(family, true, false);
-        let receive = AddPathAddressFamily::new(family, false, true);
+        let send = AddPathAddressFamily::new(family, AddPathDirection::Send);
+        let receive = AddPathAddressFamily::new(family, AddPathDirection::Receive);
         for reverse in [false, true] {
             let entries = if reverse {
                 vec![receive, send]
             } else {
                 vec![send, receive]
             };
-            let combined = AddPathCapability::new(entries.clone());
-            let first = AddPathCapability::new(vec![entries[0]]);
-            let second = AddPathCapability::new(vec![entries[1]]);
+            let combined = AddPathCapability::new(entries.clone()).unwrap();
+            let first = AddPathCapability::new(vec![entries[0]]).unwrap();
+            let second = AddPathCapability::new(vec![entries[1]]).unwrap();
             for caps in [vec![&combined], vec![&first, &second]] {
-                let both =
-                    AddPathCapability::new(vec![AddPathAddressFamily::new(family, true, true)]);
+                let both = AddPathCapability::new(vec![AddPathAddressFamily::new(
+                    family,
+                    AddPathDirection::Both,
+                )])
+                .unwrap();
                 let expected = AddPathMap::from_iter(both.address_families().iter().copied());
                 assert_eq!(negotiate_add_path(&caps, &[&both], false), expected);
                 assert_eq!(negotiate_add_path(&[&both], &caps, false), expected);
@@ -615,11 +620,15 @@ mod tests {
     // Build matching IPv4 and IPv6 ADD-PATH entries with the requested
     // direction bits.
     fn add_path_capability(send: bool, receive: bool) -> BgpCapability {
-        BgpCapability::AddPath(AddPathCapability::new(
-            [AddressType::Ipv4Unicast, AddressType::Ipv6Unicast]
-                .map(|family| AddPathAddressFamily::new(family, send, receive))
-                .to_vec(),
-        ))
+        let direction = AddPathDirection::from_flags(send, receive).unwrap();
+        BgpCapability::AddPath(
+            AddPathCapability::new(
+                [AddressType::Ipv4Unicast, AddressType::Ipv6Unicast]
+                    .map(|family| AddPathAddressFamily::new(family, direction))
+                    .to_vec(),
+            )
+            .unwrap(),
+        )
     }
 
     // Wrap the supplied OPENs and peer header in the requested BMP version.
@@ -994,16 +1003,13 @@ mod tests {
         let ipv4 = AddressType::Ipv4NlriMplsLabels;
         let ipv6 = AddressType::Ipv6NlriMplsLabels;
         // Duplicated families keep their first entry.
-        let local = multiple_labels_capability(&[(ipv4, 2), (ipv4, 7), (ipv6, 4)]);
-        let remote = multiple_labels_capability(&[(ipv4, 5), (ipv4, 8)]);
-        let empty = multiple_labels_capability(&[]);
+        let local = multiple_labels_capability(&[(ipv4, 0), (ipv4, 2), (ipv4, 7), (ipv6, 4)]);
+        let remote = multiple_labels_capability(&[(ipv4, 1), (ipv4, 5), (ipv4, 8), (ipv6, 0)]);
         let negotiated = negotiate_multiple_labels(Some(&local), Some(&remote));
         assert_eq!(negotiated.get(&ipv4, MessageDirection::Inbound), Some(2));
         assert_eq!(negotiated.get(&ipv4, MessageDirection::Outbound), Some(5));
         assert_eq!(negotiated.get(&ipv6, MessageDirection::Inbound), None);
         assert_eq!(negotiated.get(&ipv6, MessageDirection::Outbound), None);
-        assert!(negotiate_multiple_labels(Some(&local), Some(&empty)).is_empty());
-        assert!(negotiate_multiple_labels(Some(&empty), Some(&remote)).is_empty());
         assert!(negotiate_multiple_labels(None, Some(&remote)).is_empty());
         assert!(negotiate_multiple_labels(Some(&local), None).is_empty());
     }
@@ -1018,16 +1024,19 @@ mod tests {
             AddressType::Ipv6NlriMplsLabels,
             6,
         )]));
-        let empty = BgpCapability::MultipleLabels(multiple_labels_capability(&[]));
-        let add_path = BgpCapability::AddPath(AddPathCapability::new(vec![]));
-        for first in [&first, &empty] {
-            let (add_paths, multiple_labels) = get_caps(vec![&add_path, first, &later, &add_path]);
-            assert_eq!(add_paths.len(), 2);
-            let BgpCapability::MultipleLabels(expected) = first else {
-                unreachable!();
-            };
-            assert_eq!(multiple_labels, Some(expected));
-        }
+        let add_path = BgpCapability::AddPath(
+            AddPathCapability::new(vec![AddPathAddressFamily::new(
+                AddressType::Ipv4Unicast,
+                AddPathDirection::Both,
+            )])
+            .unwrap(),
+        );
+        let (add_paths, multiple_labels) = get_caps(vec![&add_path, &first, &later, &add_path]);
+        assert_eq!(add_paths.len(), 2);
+        let BgpCapability::MultipleLabels(expected) = &first else {
+            unreachable!();
+        };
+        assert_eq!(multiple_labels, Some(expected));
         assert!(get_caps(vec![&add_path]).1.is_none());
     }
 
@@ -1239,8 +1248,7 @@ mod tests {
             add_path1,
             &AddPathMap::from_iter([AddPathAddressFamily::new(
                 AddressType::Ipv4Unicast,
-                true,
-                true
+                AddPathDirection::Both
             )])
         );
         let _ = codec
@@ -1257,8 +1265,8 @@ mod tests {
         assert_eq!(
             add_path2,
             &AddPathMap::from_iter([
-                AddPathAddressFamily::new(AddressType::Ipv4Unicast, true, true),
-                AddPathAddressFamily::new(AddressType::Ipv6Unicast, true, true),
+                AddPathAddressFamily::new(AddressType::Ipv4Unicast, AddPathDirection::Both),
+                AddPathAddressFamily::new(AddressType::Ipv6Unicast, AddPathDirection::Both),
             ])
         );
     }
