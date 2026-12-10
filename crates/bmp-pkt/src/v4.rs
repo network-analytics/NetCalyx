@@ -258,6 +258,7 @@ pub enum RouteMonitoringTlvError {
     BadGroupTlvIndex(RouteMonitoringTlvIndex),
     BadBgpMessageType(BgpMessageType),
     VrfTableNameStringIsTooLong(usize),
+    VrfTableNameStringIsEmpty,
 }
 
 impl RouteMonitoringTlv {
@@ -279,6 +280,9 @@ impl RouteMonitoringTlv {
                 }
             }
             RouteMonitoringTlvValue::OriginVrf(str) | RouteMonitoringTlvValue::PreviousVrf(str) => {
+                if str.is_empty() {
+                    return Err(RouteMonitoringTlvError::VrfTableNameStringIsEmpty);
+                }
                 if str.len() > 255 {
                     return Err(RouteMonitoringTlvError::VrfTableNameStringIsTooLong(
                         str.len(),
@@ -286,6 +290,9 @@ impl RouteMonitoringTlv {
                 }
             }
             RouteMonitoringTlvValue::PreviousVrfSequence(names) => {
+                if names.iter().any(|x| x.is_empty()) {
+                    return Err(RouteMonitoringTlvError::VrfTableNameStringIsEmpty);
+                }
                 if let Some(name) = names.iter().find(|x| x.len() > 255) {
                     return Err(RouteMonitoringTlvError::VrfTableNameStringIsTooLong(
                         name.len(),

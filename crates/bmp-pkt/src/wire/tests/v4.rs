@@ -1108,3 +1108,30 @@ fn test_loc_peer_tlvs_bad_data() {
         assert!(parsed.is_err(), "bad wire was accepted: {wire:?}");
     }
 }
+
+#[test]
+fn test_loc_peer_tlvs_empty_vrf_name() {
+    use netcalyx_parse_utils::ReadablePduWithTwoInputs;
+
+    let values = vec![
+        RouteMonitoringTlvValue::OriginVrf(String::new()),
+        RouteMonitoringTlvValue::PreviousVrf(String::new()),
+        RouteMonitoringTlvValue::PreviousVrfSequence(vec!["A".to_string(), String::new()]),
+    ];
+    for value in values {
+        assert_eq!(
+            RouteMonitoringTlv::build(0, value),
+            Err(RouteMonitoringTlvError::VrfTableNameStringIsEmpty)
+        );
+    }
+
+    // Same thing coming from the wire: Origin VRF with a zero-length name
+    let wire = [0x00, 0x09, 0x00, 0x00, 0x00, 0x00];
+    let mut ctx = BgpParsingContext::default();
+    let parsed: nom::IResult<
+        Span<'_>,
+        RouteMonitoringTlv,
+        LocatedRouteMonitoringTlvParsingError<'_>,
+    > = RouteMonitoringTlv::from_wire(Span::new(&wire), &mut ctx, false);
+    assert!(parsed.is_err());
+}
