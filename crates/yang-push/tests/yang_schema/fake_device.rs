@@ -17,7 +17,7 @@
 //!
 //! Requests are recognised by the namespace and local name of their elements
 //! (so any protocol-correct encoding works) and answered from canned data; it
-//! only knows what the schema cache asks for (YANG library, `get-schema`,
+//! only knows what the YANG schema actor asks for (YANG library, `get-schema`,
 //! subscriptions, filters, `close-session`). It records every request so tests
 //! can assert exactly what crossed the wire.
 
@@ -824,8 +824,8 @@ impl Drop for SshFakeDevice {
     }
 }
 
-/// Two devices on the **same port**, on `127.0.0.1` and `::1`, as the cache
-/// reaches every device on one configured port.
+/// Two devices on the **same port**, on `127.0.0.1` and `::1`, as the YANG
+/// schema actor reaches every device on one configured port.
 pub async fn spawn_fleet(
     devices: Vec<FakeDevice>,
     config: SshServerConfig,

@@ -14,9 +14,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::cache::actor::tests::setup_actor_with_empty_cache;
-use crate::cache::storage::SubscriptionInfo;
 use crate::validation::{ValidatedNotification, ValidationActorHandle, ValidationStats};
+use crate::yang_schema::actor::tests::setup_actor_with_empty_store;
+use crate::yang_schema::store::SubscriptionInfo;
 use bytes::Bytes;
 use netcalyx_udp_notif_pkt::raw::{MediaType, UdpNotifPacket};
 use netcalyx_udp_notif_service::{SessionInfo, UdpNotifRequest};
@@ -31,16 +31,16 @@ use std::time::Duration;
 /// non-standard buffer or channel sizes.
 #[allow(clippy::type_complexity)]
 fn setup_validation_actor() -> (
-    tokio::task::JoinHandle<Result<String, crate::cache::actor::CacheActorCacheError>>,
-    crate::cache::actor::CacheActorHandle,
+    tokio::task::JoinHandle<Result<String, crate::yang_schema::actor::YangSchemaActorError>>,
+    crate::yang_schema::actor::YangSchemaActorHandle,
     SubscriptionInfo,
     Arc<std::sync::Mutex<HashMap<SubscriptionInfo, usize>>>,
     async_channel::Sender<Arc<UdpNotifRequest>>,
     async_channel::Receiver<ValidatedNotification>,
     ValidationActorHandle,
 ) {
-    let (caching_join_handle, caching_handle, subscription_info, fetcher_count) =
-        setup_actor_with_empty_cache();
+    let (yang_schema_join_handle, yang_schema_handle, subscription_info, fetcher_count) =
+        setup_actor_with_empty_store();
     let (udp_notif_tx, udp_notif_rx) = async_channel::bounded(100);
     let (validated_tx, validated_rx) = async_channel::bounded(100);
     let (_join_handle, handle) = ValidationActorHandle::new(
@@ -50,15 +50,15 @@ fn setup_validation_actor() -> (
         true,
         udp_notif_rx,
         validated_tx,
-        caching_handle.request_tx(),
+        yang_schema_handle.request_tx(),
         either::Right(ValidationStats::new(opentelemetry::global::meter(
             "test_meter",
         ))),
     )
     .expect("Failed to spawn validation actor");
     (
-        caching_join_handle,
-        caching_handle,
+        yang_schema_join_handle,
+        yang_schema_handle,
         subscription_info,
         fetcher_count,
         udp_notif_tx,
@@ -123,7 +123,7 @@ async fn setup_and_load_schema(
     // synchronisation point: by the time it is forwarded the YANG context
     // is fully loaded and ready for subsequent push-update packets.
     let ValidatedNotification {
-        cached_content_id: content_id,
+        stored_content_id: content_id,
         ..
     } = tokio::time::timeout(Duration::from_secs(2), validated_rx.recv())
         .await
@@ -139,8 +139,8 @@ async fn setup_and_load_schema(
 #[tracing_test::traced_test]
 async fn test_validation_actor_schema_fetched() {
     let (
-        caching_join_handle,
-        caching_handle,
+        yang_schema_join_handle,
+        yang_schema_handle,
         subscription_info,
         fetcher_count,
         udp_notif_tx,
@@ -205,7 +205,7 @@ async fn test_validation_actor_schema_fetched() {
 
     // Verify packet is validated
     let ValidatedNotification {
-        cached_content_id: content_id,
+        stored_content_id: content_id,
         subscription_info: sub_info,
         ..
     } = tokio::time::timeout(Duration::from_secs(1), validated_rx.recv())
@@ -226,16 +226,16 @@ async fn test_validation_actor_schema_fetched() {
 
     // Shutdown actor
     handle.shutdown().await.unwrap();
-    caching_handle.shutdown().await.unwrap();
-    caching_join_handle.await.unwrap().unwrap();
+    yang_schema_handle.shutdown().await.unwrap();
+    yang_schema_join_handle.await.unwrap().unwrap();
 }
 
 #[tokio::test]
 #[tracing_test::traced_test]
 async fn test_validation_actor_schema_not_found() {
     let (
-        caching_join_handle,
-        caching_handle,
+        yang_schema_join_handle,
+        yang_schema_handle,
         subscription_info,
         fetcher_count,
         udp_notif_tx,
@@ -300,7 +300,7 @@ async fn test_validation_actor_schema_not_found() {
 
     // Verify packet is not validated
     let ValidatedNotification {
-        cached_content_id: content_id,
+        stored_content_id: content_id,
         subscription_info: sub_info,
         ..
     } = tokio::time::timeout(Duration::from_secs(1), validated_rx.recv())
@@ -321,20 +321,20 @@ async fn test_validation_actor_schema_not_found() {
 
     // Shutdown actor
     handle.shutdown().await.unwrap();
-    caching_handle.shutdown().await.unwrap();
-    caching_join_handle.await.unwrap().unwrap();
+    yang_schema_handle.shutdown().await.unwrap();
+    yang_schema_join_handle.await.unwrap().unwrap();
 }
 
-/// Regression test for the cache-drain deadlock: when schemas arrive
+/// Regression test for the schema-response drain deadlock: when schemas arrive
 /// and a large buffer of packets is drained while the downstream is
-/// backpressured, the actor must keep draining cache_rx/rx (process
+/// backpressured, the actor must keep draining yang_schema_rx/rx (process
 /// packets one-at-a-time) instead of blocking inside
-/// process_cache_response. A slow consumer with a tiny buffer would
+/// process_yang_schema_response. A slow consumer with a tiny buffer would
 /// previously freeze the actor; here all packets flow.
 #[tokio::test]
 async fn test_validation_actor_drains_under_backpressure() {
-    let (caching_join_handle, caching_handle, subscription_info, _fetcher_count) =
-        setup_actor_with_empty_cache();
+    let (yang_schema_join_handle, yang_schema_handle, subscription_info, _fetcher_count) =
+        setup_actor_with_empty_store();
 
     let (udp_notif_tx, udp_notif_rx) = async_channel::bounded(50);
     // Tiny downstream buffer forces backpressure during the drain.
@@ -347,7 +347,7 @@ async fn test_validation_actor_drains_under_backpressure() {
         true,
         udp_notif_rx,
         validated_tx,
-        caching_handle.request_tx(),
+        yang_schema_handle.request_tx(),
         either::Right(ValidationStats::new(opentelemetry::global::meter(
             "test_meter",
         ))),
@@ -422,20 +422,20 @@ async fn test_validation_actor_drains_under_backpressure() {
     assert!(udp_notif_tx.is_empty());
 
     handle.shutdown().await.unwrap();
-    caching_handle.shutdown().await.unwrap();
-    caching_join_handle.await.unwrap().unwrap();
+    yang_schema_handle.shutdown().await.unwrap();
+    yang_schema_join_handle.await.unwrap().unwrap();
 }
 
-/// Regression test for the cache-drain livelock: a SubscriptionStarted that
-/// is missing its module version can never build SubscriptionInfo. Such a
-/// packet must be dropped, not buffered and re-fetched forever. We send
-/// only the malformed packet; if it were re-buffered the actor would
-/// spin and nothing would shut down cleanly.
+/// Regression test for the schema-response drain livelock: a
+/// SubscriptionStarted that is missing its module version can never build
+/// SubscriptionInfo. Such a packet must be dropped, not buffered and re-fetched
+/// forever. We send only the malformed packet; if it were re-buffered the actor
+/// would spin and nothing would shut down cleanly.
 #[tokio::test]
 async fn test_validation_actor_malformed_subscription_started_dropped() {
     let (
-        caching_join_handle,
-        caching_handle,
+        yang_schema_join_handle,
+        yang_schema_handle,
         subscription_info,
         fetcher_count,
         udp_notif_tx,
@@ -487,8 +487,8 @@ async fn test_validation_actor_malformed_subscription_started_dropped() {
     );
 
     handle.shutdown().await.unwrap();
-    caching_handle.shutdown().await.unwrap();
-    caching_join_handle.await.unwrap().unwrap();
+    yang_schema_handle.shutdown().await.unwrap();
+    yang_schema_join_handle.await.unwrap().unwrap();
 }
 
 /// A well-formed push-update must be forwarded after strict YANG validation
@@ -497,8 +497,8 @@ async fn test_validation_actor_malformed_subscription_started_dropped() {
 #[tracing_test::traced_test]
 async fn test_validation_actor_valid_push_update_passes() {
     let (
-        caching_join_handle,
-        caching_handle,
+        yang_schema_join_handle,
+        yang_schema_handle,
         subscription_info,
         _,
         udp_notif_tx,
@@ -568,7 +568,7 @@ async fn test_validation_actor_valid_push_update_passes() {
         .unwrap();
 
     let ValidatedNotification {
-        cached_content_id: content_id,
+        stored_content_id: content_id,
         subscription_info: sub_info,
         ..
     } = tokio::time::timeout(Duration::from_secs(1), validated_rx.recv())
@@ -582,8 +582,8 @@ async fn test_validation_actor_valid_push_update_passes() {
     assert!(!sub_info.is_empty());
 
     handle.shutdown().await.unwrap();
-    caching_handle.shutdown().await.unwrap();
-    caching_join_handle.await.unwrap().unwrap();
+    yang_schema_handle.shutdown().await.unwrap();
+    yang_schema_join_handle.await.unwrap().unwrap();
 }
 
 /// A packet with an unsupported media type (XML) cannot be decoded and must
@@ -592,8 +592,8 @@ async fn test_validation_actor_valid_push_update_passes() {
 #[tracing_test::traced_test]
 async fn test_validation_actor_unsupported_media_type_dropped() {
     let (
-        caching_join_handle,
-        caching_handle,
+        yang_schema_join_handle,
+        yang_schema_handle,
         subscription_info,
         _,
         udp_notif_tx,
@@ -629,8 +629,8 @@ async fn test_validation_actor_unsupported_media_type_dropped() {
     assert!(logs_contain("Failed to decode UDP-Notif payload"));
 
     handle.shutdown().await.unwrap();
-    caching_handle.shutdown().await.unwrap();
-    caching_join_handle.await.unwrap().unwrap();
+    yang_schema_handle.shutdown().await.unwrap();
+    yang_schema_join_handle.await.unwrap().unwrap();
 }
 
 /// A packet whose payload is not valid JSON cannot be decoded and must be
@@ -639,8 +639,8 @@ async fn test_validation_actor_unsupported_media_type_dropped() {
 #[tracing_test::traced_test]
 async fn test_validation_actor_malformed_json_payload_dropped() {
     let (
-        caching_join_handle,
-        caching_handle,
+        yang_schema_join_handle,
+        yang_schema_handle,
         subscription_info,
         _,
         udp_notif_tx,
@@ -676,8 +676,8 @@ async fn test_validation_actor_malformed_json_payload_dropped() {
     assert!(logs_contain("Failed to decode UDP-Notif payload"));
 
     handle.shutdown().await.unwrap();
-    caching_handle.shutdown().await.unwrap();
-    caching_join_handle.await.unwrap().unwrap();
+    yang_schema_handle.shutdown().await.unwrap();
+    yang_schema_join_handle.await.unwrap().unwrap();
 }
 
 /// A push-update containing a typo in a field name (i.e. an unknown YANG
@@ -686,8 +686,8 @@ async fn test_validation_actor_malformed_json_payload_dropped() {
 #[tracing_test::traced_test]
 async fn test_validation_actor_invalid_push_update_dropped() {
     let (
-        caching_join_handle,
-        caching_handle,
+        yang_schema_join_handle,
+        yang_schema_handle,
         subscription_info,
         _,
         udp_notif_tx,
@@ -751,8 +751,8 @@ async fn test_validation_actor_invalid_push_update_dropped() {
     assert!(logs_contain("Failed to validate UDP-Notif payload"));
 
     handle.shutdown().await.unwrap();
-    caching_handle.shutdown().await.unwrap();
-    caching_join_handle.await.unwrap().unwrap();
+    yang_schema_handle.shutdown().await.unwrap();
+    yang_schema_join_handle.await.unwrap().unwrap();
 }
 
 /// Same push-update as `test_validation_actor_invalid_push_update_dropped`,
@@ -761,8 +761,8 @@ async fn test_validation_actor_invalid_push_update_dropped() {
 #[tokio::test]
 #[tracing_test::traced_test]
 async fn test_validation_actor_invalid_push_update_passes_when_anydata_not_strict() {
-    let (caching_join_handle, caching_handle, subscription_info, _fetcher_count) =
-        setup_actor_with_empty_cache();
+    let (yang_schema_join_handle, yang_schema_handle, subscription_info, _fetcher_count) =
+        setup_actor_with_empty_store();
 
     let (udp_notif_tx, udp_notif_rx) = async_channel::bounded(100);
     let (validated_tx, validated_rx) = async_channel::bounded(100);
@@ -773,7 +773,7 @@ async fn test_validation_actor_invalid_push_update_passes_when_anydata_not_stric
         false, // anydata_strict disabled
         udp_notif_rx,
         validated_tx,
-        caching_handle.request_tx(),
+        yang_schema_handle.request_tx(),
         either::Right(ValidationStats::new(opentelemetry::global::meter(
             "test_meter",
         ))),
@@ -829,7 +829,7 @@ async fn test_validation_actor_invalid_push_update_passes_when_anydata_not_stric
         .unwrap();
 
     let ValidatedNotification {
-        cached_content_id: content_id,
+        stored_content_id: content_id,
         subscription_info: sub_info,
         ..
     } = tokio::time::timeout(Duration::from_secs(1), validated_rx.recv())
@@ -844,8 +844,8 @@ async fn test_validation_actor_invalid_push_update_passes_when_anydata_not_stric
     assert!(!sub_info.is_empty());
 
     handle.shutdown().await.unwrap();
-    caching_handle.shutdown().await.unwrap();
-    caching_join_handle.await.unwrap().unwrap();
+    yang_schema_handle.shutdown().await.unwrap();
+    yang_schema_join_handle.await.unwrap().unwrap();
 }
 
 // TODO(libyang): mandatory-node enforcement inside `anydata` is not yet
@@ -857,8 +857,8 @@ async fn test_validation_actor_invalid_push_update_passes_when_anydata_not_stric
 #[tracing_test::traced_test]
 async fn test_validation_actor_missing_mandatory_node_dropped() {
     let (
-        caching_join_handle,
-        caching_handle,
+        yang_schema_join_handle,
+        yang_schema_handle,
         subscription_info,
         _,
         udp_notif_tx,
@@ -922,7 +922,7 @@ async fn test_validation_actor_missing_mandatory_node_dropped() {
          enforced; flip this test to assert `res.is_err()` + `logs_contain(\"Failed to validate\")`"
     );
     let ValidatedNotification {
-        cached_content_id: content_id,
+        stored_content_id: content_id,
         subscription_info: sub_info,
         ..
     } = res.unwrap().unwrap();
@@ -930,8 +930,8 @@ async fn test_validation_actor_missing_mandatory_node_dropped() {
     assert!(!sub_info.is_empty());
 
     handle.shutdown().await.unwrap();
-    caching_handle.shutdown().await.unwrap();
-    caching_join_handle.await.unwrap().unwrap();
+    yang_schema_handle.shutdown().await.unwrap();
+    yang_schema_join_handle.await.unwrap().unwrap();
 }
 
 /// A SubscriptionStarted duplicate or SubscriptionModified with equal
@@ -943,8 +943,8 @@ async fn test_validation_actor_missing_mandatory_node_dropped() {
 #[tracing_test::traced_test]
 async fn test_validation_actor_duplicate_subscription_started_in_flight() {
     let (
-        caching_join_handle,
-        caching_handle,
+        yang_schema_join_handle,
+        yang_schema_handle,
         subscription_info,
         fetcher_count,
         udp_notif_tx,
@@ -1011,11 +1011,12 @@ async fn test_validation_actor_duplicate_subscription_started_in_flight() {
     udp_notif_tx.send(make_packet(2)).await.unwrap();
 
     // Both packets must eventually be forwarded with a valid content_id.
-    // Regardless of whether the duplicate arrived before or after the cache
-    // responded, content_id must be Some (never forwarded unvalidated).
+    // Regardless of whether the duplicate arrived before or after the YANG
+    // schema actor responded, content_id must be Some (never forwarded
+    // unvalidated).
     for i in 1..=2u32 {
         let ValidatedNotification {
-            cached_content_id: content_id,
+            stored_content_id: content_id,
             subscription_info: sub_info,
             ..
         } = tokio::time::timeout(Duration::from_secs(3), validated_rx.recv())
@@ -1038,8 +1039,8 @@ async fn test_validation_actor_duplicate_subscription_started_in_flight() {
     );
 
     handle.shutdown().await.unwrap();
-    caching_handle.shutdown().await.unwrap();
-    caching_join_handle.await.unwrap().unwrap();
+    yang_schema_handle.shutdown().await.unwrap();
+    yang_schema_join_handle.await.unwrap().unwrap();
 }
 
 /// A SubscriptionStarted duplicate that arrives after the schema is already
@@ -1049,8 +1050,8 @@ async fn test_validation_actor_duplicate_subscription_started_in_flight() {
 #[tracing_test::traced_test]
 async fn test_validation_actor_duplicate_subscription_started_after_schema_loaded() {
     let (
-        caching_join_handle,
-        caching_handle,
+        yang_schema_join_handle,
+        yang_schema_handle,
         subscription_info,
         fetcher_count,
         udp_notif_tx,
@@ -1116,7 +1117,7 @@ async fn test_validation_actor_duplicate_subscription_started_after_schema_loade
 
     // Must be validated immediately using the cached schema.
     let ValidatedNotification {
-        cached_content_id: content_id,
+        stored_content_id: content_id,
         subscription_info: sub_info,
         ..
     } = tokio::time::timeout(Duration::from_secs(1), validated_rx.recv())
@@ -1137,8 +1138,8 @@ async fn test_validation_actor_duplicate_subscription_started_after_schema_loade
     );
 
     handle.shutdown().await.unwrap();
-    caching_handle.shutdown().await.unwrap();
-    caching_join_handle.await.unwrap().unwrap();
+    yang_schema_handle.shutdown().await.unwrap();
+    yang_schema_join_handle.await.unwrap().unwrap();
 }
 
 /// YANG-Push subscription state must be keyed by IP alone.
@@ -1149,8 +1150,8 @@ async fn test_validation_actor_duplicate_subscription_started_after_schema_loade
 #[tracing_test::traced_test]
 async fn test_validation_actor_reconnect_new_source_port_reuses_schema() {
     let (
-        caching_join_handle,
-        caching_handle,
+        yang_schema_join_handle,
+        yang_schema_handle,
         subscription_info,
         fetcher_count,
         udp_notif_tx,
@@ -1221,7 +1222,7 @@ async fn test_validation_actor_reconnect_new_source_port_reuses_schema() {
         .expect("timeout: push-update from new source port was not forwarded")
         .unwrap();
     assert!(
-        notification.cached_content_id.is_some(),
+        notification.stored_content_id.is_some(),
         "packet from a new source port for an already-known peer/subscription must reuse \
         the cached schema, not be treated as an unknown subscription"
     );
@@ -1242,8 +1243,8 @@ async fn test_validation_actor_reconnect_new_source_port_reuses_schema() {
     );
 
     handle.shutdown().await.unwrap();
-    caching_handle.shutdown().await.unwrap();
-    caching_join_handle.await.unwrap().unwrap();
+    yang_schema_handle.shutdown().await.unwrap();
+    yang_schema_join_handle.await.unwrap().unwrap();
 }
 
 /// A push-update for an unknown subscription is resolved by subscription
@@ -1255,8 +1256,8 @@ async fn test_validation_actor_reconnect_new_source_port_reuses_schema() {
 #[tracing_test::traced_test]
 async fn test_validation_actor_subscription_started_after_lookup_by_id_reuses_schema() {
     let (
-        caching_join_handle,
-        caching_handle,
+        yang_schema_join_handle,
+        yang_schema_handle,
         subscription_info,
         fetcher_count,
         udp_notif_tx,
@@ -1307,7 +1308,7 @@ async fn test_validation_actor_subscription_started_after_lookup_by_id_reuses_sc
         .await
         .expect("timeout: push-update resolved by subscription id was not forwarded")
         .unwrap();
-    assert!(notification.cached_content_id.is_some());
+    assert!(notification.stored_content_id.is_some());
     assert_eq!(notification.subscription_info, subscription_info);
 
     // Same subscription announced via SubscriptionStarted.
@@ -1321,20 +1322,20 @@ async fn test_validation_actor_subscription_started_after_lookup_by_id_reuses_sc
     );
 
     handle.shutdown().await.unwrap();
-    caching_handle.shutdown().await.unwrap();
-    caching_join_handle.await.unwrap().unwrap();
+    yang_schema_handle.shutdown().await.unwrap();
+    yang_schema_join_handle.await.unwrap().unwrap();
 }
 
 /// When a SubscriptionStarted with changed params (same id, updated
 /// yang-library-content-id) arrives after the schema is already loaded:
 /// 1. The validation actor clears its local cache entry, buffers the packet,
-///    and sends a new `LookupBySubscriptionInfo` to the cache actor.
-/// 2. The cache actor detects the content-id changed and issues a fresh fetch
-///    from the device by calling the fetcher.
+///    and sends a new `LookupBySubscriptionInfo` to the YANG schema actor.
+/// 2. The YANG schema actor detects the content-id changed and issues a fresh
+///    fetch from the device by calling the fetcher.
 /// 3. The test fetcher only knows about "test-content-id-1"; for any other
 ///    content-id it returns an error (simulating a device that does not yet
-///    have the schema, or a NETCONF fetch failure). The cache actor therefore
-///    sends back `yang_lib_ref = None`.
+///    have the schema, or a NETCONF fetch failure). The YANG schema actor
+///    therefore sends back `yang_lib_ref = None`.
 /// 4. The validation actor drains the buffer: since no schema is available, the
 ///    packet is forwarded unvalidated (`content_id = None`).
 /// 5. Two distinct device fetch calls must have been made (one per content-id).
@@ -1342,8 +1343,8 @@ async fn test_validation_actor_subscription_started_after_lookup_by_id_reuses_sc
 #[tracing_test::traced_test]
 async fn test_validation_actor_changed_subscription_started_triggers_refetch() {
     let (
-        caching_join_handle,
-        caching_handle,
+        yang_schema_join_handle,
+        yang_schema_handle,
         subscription_info,
         fetcher_count,
         udp_notif_tx,
@@ -1408,7 +1409,7 @@ async fn test_validation_actor_changed_subscription_started_triggers_refetch() {
     // it is forwarded unvalidated. In production the fetch would succeed
     // and content_id would be Some.
     let ValidatedNotification {
-        cached_content_id: content_id,
+        stored_content_id: content_id,
         subscription_info: sub_info,
         ..
     } = tokio::time::timeout(Duration::from_secs(3), validated_rx.recv())
@@ -1422,7 +1423,7 @@ async fn test_validation_actor_changed_subscription_started_triggers_refetch() {
     assert!(!sub_info.is_empty());
 
     // A second device fetch must have been triggered for the new
-    // content-id; the cache must not silently reuse the old schema
+    // content-id; the YANG schema actor must not silently reuse the old schema
     // when content-id changes.
     assert_eq!(
         fetcher_count.lock().unwrap().len(),
@@ -1431,8 +1432,8 @@ async fn test_validation_actor_changed_subscription_started_triggers_refetch() {
     );
 
     handle.shutdown().await.unwrap();
-    caching_handle.shutdown().await.unwrap();
-    caching_join_handle.await.unwrap().unwrap();
+    yang_schema_handle.shutdown().await.unwrap();
+    yang_schema_join_handle.await.unwrap().unwrap();
 }
 
 /// A SubscriptionModified (different content-id) arriving while
@@ -1445,8 +1446,8 @@ async fn test_validation_actor_changed_subscription_started_triggers_refetch() {
 #[tracing_test::traced_test]
 async fn test_validation_actor_subscription_modified_while_fetch_in_flight() {
     let (
-        caching_join_handle,
-        caching_handle,
+        yang_schema_join_handle,
+        yang_schema_handle,
         subscription_info,
         fetcher_count,
         udp_notif_tx,
@@ -1578,7 +1579,7 @@ async fn test_validation_actor_subscription_modified_while_fetch_in_flight() {
             .unwrap();
         assert_eq!(notification.packet.message_id(), expected_msg_id);
         assert!(
-            notification.cached_content_id.is_some(),
+            notification.stored_content_id.is_some(),
             "message {expected_msg_id}: must be validated against the first fetch's schema, \
             not lost or left pending forever"
         );
@@ -1593,7 +1594,7 @@ async fn test_validation_actor_subscription_modified_while_fetch_in_flight() {
             .unwrap();
         assert_eq!(notification.packet.message_id(), expected_msg_id);
         assert!(
-            notification.cached_content_id.is_none(),
+            notification.stored_content_id.is_none(),
             "message {expected_msg_id}: second fetch fails for content-id-2 in this test, \
             so must be forwarded unvalidated (not clobbered by the stale first response)"
         );
@@ -1611,8 +1612,8 @@ async fn test_validation_actor_subscription_modified_while_fetch_in_flight() {
     );
 
     handle.shutdown().await.unwrap();
-    caching_handle.shutdown().await.unwrap();
-    caching_join_handle.await.unwrap().unwrap();
+    yang_schema_handle.shutdown().await.unwrap();
+    yang_schema_join_handle.await.unwrap().unwrap();
 }
 
 /// A shutdown command stops the actor cleanly with its own shutdown message.
@@ -1621,7 +1622,7 @@ async fn test_validation_actor_subscription_modified_while_fetch_in_flight() {
 async fn test_validation_actor_shutdown() {
     let (_udp_notif_tx, udp_notif_rx) = async_channel::bounded(1);
     let (validated_tx, _validated_rx) = async_channel::bounded(1);
-    let (cache_cmd_tx, _cache_cmd_rx) = async_channel::bounded(1);
+    let (yang_schema_cmd_tx, _yang_schema_cmd_rx) = async_channel::bounded(1);
     let (join_handle, handle) = ValidationActorHandle::new(
         1,
         1,
@@ -1629,7 +1630,7 @@ async fn test_validation_actor_shutdown() {
         true,
         udp_notif_rx,
         validated_tx,
-        cache_cmd_tx,
+        yang_schema_cmd_tx,
         either::Right(ValidationStats::new(opentelemetry::global::meter(
             "test_meter",
         ))),

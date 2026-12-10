@@ -20,22 +20,22 @@
 
 YANG-Push support for the NetCalyx ecosystem,
 including [IETF Telemetry Message](https://datatracker.ietf.org/doc/html/draft-netana-nmop-message-broker-telemetry-message)
-model, a persistent YANG library cache, and actor-based validation for
+model, a persistent YANG library store, and actor-based validation for
 UDP-Notif packets.
 
 ## What this crate provides
 
 - **Telemetry model** for the IETF telemetry message payload
-- **YANG library cache** with disk persistence and subscription indexing
+- **YANG library store** with disk persistence and subscription indexing
 - **NETCONF/SSH fetcher** for retrieving YANG libraries and schemas
 - **Validation actor** that validates incoming YANG-Push notifications using
-  cached schemas
-- **OpenTelemetry metrics** for cache and validation behavior
+  stored schemas
+- **OpenTelemetry metrics** for the YANG schema actor and validation behavior
 
 ## Module overview
 
 - `model`: Telemetry message data structures (serde-friendly)
-- `cache`: YANG library cache, fetchers, and actor-based access
+- `yang_schema`: YANG library store, fetchers, and actor-based access
 - `validation`: Actor that validates UDP-Notif YANG-Push packets
 
 ## Quick start (actor pipeline)
@@ -44,17 +44,17 @@ This crate is typically wired between a UDP-Notif receiver and your downstream
 processor. The flow is:
 
 1. Receive UDP-Notif packets
-2. Cache actor retrieves or fetches YANG libraries
+2. YANG schema actor retrieves or fetches YANG libraries
 3. Validation actor validates packets (or forwards unvalidated when schemas
    are not available)
 
-## YANG library cache
+## YANG library store
 
-The cache stores YANG libraries by content ID and associates them with
+The store keeps YANG libraries by content ID and associates them with
 subscription metadata. It persists to disk with the following layout:
 
 ```text
-<cache_root_path>/
+<yang_schema_store_path>/
   <content-id>/
     yang-lib.xml
     subscriptions-info.json
@@ -62,15 +62,15 @@ subscription metadata. It persists to disk with the following layout:
       <module>.yang
 ```
 
-Use `cache::storage::YangLibraryCache` for direct access or
-`cache::actor::CacheActorHandle` for concurrent access and fetch deduplication.
+Use `yang_schema::store::YangLibraryStore` for direct access or
+`yang_schema::actor::YangSchemaActorHandle` for concurrent access and fetch deduplication.
 
 ## NETCONF fetcher
 
-`cache::fetcher::NetconfYangLibraryFetcher` retrieves YANG libraries and schema
+`yang_schema::fetcher::NetconfYangLibraryFetcher` retrieves YANG libraries and schema
 modules from devices over NETCONF/SSH. It implements the
-`cache::fetcher::YangLibraryFetcher` trait and is used by the cache actor on
-cache misses.
+`yang_schema::fetcher::YangLibraryFetcher` trait and is used by the YANG schema actor on
+store misses.
 
 ## Validation actor
 

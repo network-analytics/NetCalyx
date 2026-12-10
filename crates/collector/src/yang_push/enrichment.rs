@@ -37,15 +37,15 @@ use crate::yang_push::{
 use chrono::Utc;
 use netcalyx_udp_notif_pkt::decoded::{UdpNotifPacketDecoded, UdpNotifPayload};
 use netcalyx_udp_notif_service::{OTL_UDP_NOTIF_PUBLISHER_ID_KEY, SessionInfo};
-use netcalyx_yang_push::cache::storage::SubscriptionInfo;
 use netcalyx_yang_push::model::telemetry::{
     DataCollectionManifest, EventType, Label, NetworkOperatorMetadata, SessionProtocol,
     TelemetryMessage, TelemetryMessageMetadata, TelemetryMessageWrapper,
     YangPushSubscriptionMetadata,
 };
 use netcalyx_yang_push::validation::ValidatedNotification;
+use netcalyx_yang_push::yang_schema::store::SubscriptionInfo;
 use netcalyx_yang_push::{
-    ContentId, OTL_YANG_PUSH_CACHED_CONTENT_ID_KEY, OTL_YANG_PUSH_SUBSCRIPTION_ID_KEY,
+    ContentId, OTL_YANG_PUSH_STORED_CONTENT_ID_KEY, OTL_YANG_PUSH_SUBSCRIPTION_ID_KEY,
     OTL_YANG_PUSH_SUBSCRIPTION_ROUTER_CONTENT_ID_KEY, OTL_YANG_PUSH_SUBSCRIPTION_TARGET_KEY,
 };
 use std::collections::HashMap;
@@ -156,7 +156,7 @@ impl YangPushEnrichmentStats {
 /// validated UDP-Notif packet, together with the subscription identity and
 /// transport session that produced it.
 ///
-/// - `cached_content_id`: the YANG schema fingerprint used for validation, or
+/// - `stored_content_id`: the YANG schema fingerprint used for validation, or
 ///   `None` when the packet was forwarded unvalidated.
 /// - `subscription_info`: subscription identity (peer IP, target, modules…).
 /// - `session`: transport session context (collector, interface, full peer
@@ -164,7 +164,7 @@ impl YangPushEnrichmentStats {
 /// - `message`: the enriched telemetry message ready for publishing.
 #[derive(Debug)]
 pub struct EnrichedNotification {
-    pub cached_content_id: Option<ContentId>,
+    pub stored_content_id: Option<ContentId>,
     pub subscription_info: SubscriptionInfo,
     pub session: SessionInfo,
     pub message: TelemetryMessageWrapper,
@@ -405,7 +405,7 @@ impl YangPushEnrichmentActor {
                 subscription_id=subscription_info.id(),
                 router_content_id=subscription_info.content_id(),
                 target=%subscription_info.target(),
-                cached_content_id=content_id.map_or("", |v| v),
+                stored_content_id=content_id.map_or("", |v| v),
                 notification_type,
                 error=%err,
                 "Failed to re-serialize UDP-Notif Payload (should never happen)"
@@ -455,7 +455,7 @@ impl YangPushEnrichmentActor {
                 msg = self.validated_rx.recv() => {
                     match msg {
                         Ok(msg) => {
-                            let ValidatedNotification { cached_content_id: content_id, subscription_info, session, packet: pkt } = msg;
+                            let ValidatedNotification { stored_content_id: content_id, subscription_info, session, packet: pkt } = msg;
                             let peer_ip = subscription_info.peer_ip();
                             let publisher_id = pkt.publisher_id();
                             let peer_tags = [
@@ -480,7 +480,7 @@ impl YangPushEnrichmentActor {
                                     subscription_info.content_id().to_string(),
                                 ),
                                 opentelemetry::KeyValue::new(
-                                    OTL_YANG_PUSH_CACHED_CONTENT_ID_KEY,
+                                    OTL_YANG_PUSH_STORED_CONTENT_ID_KEY,
                                     content_id.as_ref().map(|cid| cid.to_string()).unwrap_or_default()
                                 )
                             ];
@@ -490,7 +490,7 @@ impl YangPushEnrichmentActor {
                             match self.process_decoded_udp_notif_packet(content_id.as_ref(), &subscription_info, &session, &pkt) {
                                 Ok(telemetry_message) => {
                                     if let Err(err) = self.enriched_tx.send(EnrichedNotification {
-                                        cached_content_id: content_id,
+                                        stored_content_id: content_id,
                                         subscription_info,
                                         session,
                                         message: telemetry_message,
@@ -739,7 +739,7 @@ mod tests {
 
         msgs_tx
             .send(ValidatedNotification {
-                cached_content_id: Some(empty_subscription_info.content_id().clone()),
+                stored_content_id: Some(empty_subscription_info.content_id().clone()),
                 subscription_info: empty_subscription_info.clone(),
                 session: SessionInfo::new(
                     SocketAddr::from(([127, 0, 0, 1], 10000)),
@@ -752,7 +752,7 @@ mod tests {
             .expect("Failed to send message to the actor");
         tokio::task::yield_now().await;
         let EnrichedNotification {
-            cached_content_id: received_content_id,
+            stored_content_id: received_content_id,
             subscription_info: received_subscription_info,
             message: received_enriched,
             ..
@@ -810,7 +810,7 @@ mod tests {
 
         msgs_tx
             .send(ValidatedNotification {
-                cached_content_id: Some(subscription_info.content_id().clone()),
+                stored_content_id: Some(subscription_info.content_id().clone()),
                 subscription_info: subscription_info.clone(),
                 session: SessionInfo::new(
                     SocketAddr::from(([127, 0, 0, 1], 10000)),
@@ -823,7 +823,7 @@ mod tests {
             .expect("Failed to send message to the actor");
         tokio::task::yield_now().await;
         let EnrichedNotification {
-            cached_content_id: received_content_id,
+            stored_content_id: received_content_id,
             subscription_info: received_subscription_info,
             message: received_enriched,
             ..
