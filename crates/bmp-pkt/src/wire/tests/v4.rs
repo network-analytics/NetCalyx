@@ -50,7 +50,7 @@ use netcalyx_iana::address_family::AddressType;
 use netcalyx_parse_utils::Span;
 use netcalyx_parse_utils::test_helpers::{
     test_parse_error, test_parse_error_with_one_input, test_parsed_completely,
-    test_parsed_completely_with_one_input, test_parsed_completely_with_two_inputs, test_write,
+    test_parsed_completely_with_one_input, test_write,
 };
 use nom::error::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -1045,7 +1045,7 @@ fn test_loc_peer_tlvs() -> Result<(), crate::wire::serializer::v4::RouteMonitori
         (
             vec![0x00, 0x08, 0x00, 0x05, 0x00, 0x00, 0x02, 192, 0, 2, 1],
             RouteMonitoringTlv::build(
-                0,
+                RouteMonitoringTlvIndex::Message,
                 RouteMonitoringTlvValue::RxPeerAddress(RxPeerAddress::Ipv4(Ipv4Addr::new(
                     192, 0, 2, 1,
                 ))),
@@ -1054,18 +1054,24 @@ fn test_loc_peer_tlvs() -> Result<(), crate::wire::serializer::v4::RouteMonitori
         ),
         (
             vec![0x00, 0x09, 0x00, 0x03, 0x00, 0x00, b'C', b'1', b'0'],
-            RouteMonitoringTlv::build(0, RouteMonitoringTlvValue::OriginVrf("C10".to_string()))
-                .unwrap(),
+            RouteMonitoringTlv::build(
+                RouteMonitoringTlvIndex::Message,
+                RouteMonitoringTlvValue::OriginVrf("C10".to_string()),
+            )
+            .unwrap(),
         ),
         (
             vec![0x00, 0x0a, 0x00, 0x01, 0x00, 0x00, b'A'],
-            RouteMonitoringTlv::build(0, RouteMonitoringTlvValue::PreviousVrf("A".to_string()))
-                .unwrap(),
+            RouteMonitoringTlv::build(
+                RouteMonitoringTlvIndex::Message,
+                RouteMonitoringTlvValue::PreviousVrf("A".to_string()),
+            )
+            .unwrap(),
         ),
         (
             vec![0x00, 0x0b, 0x00, 0x04, 0x00, 0x00, 0x01, b'B', 0x01, b'A'],
             RouteMonitoringTlv::build(
-                0,
+                RouteMonitoringTlvIndex::Message,
                 RouteMonitoringTlvValue::PreviousVrfSequence(vec![
                     "B".to_string(),
                     "A".to_string(),
@@ -1076,12 +1082,19 @@ fn test_loc_peer_tlvs() -> Result<(), crate::wire::serializer::v4::RouteMonitori
     ];
 
     for (wire, expected) in &cases {
-        test_parsed_completely_with_two_inputs::<
+        netcalyx_parse_utils::test_helpers::test_parsed_completely_with_three_inputs::<
             RouteMonitoringTlv,
             &mut BgpParsingContext,
+            netcalyx_bgp_pkt::wire::deserializer::MessageDirection,
             bool,
             LocatedRouteMonitoringTlvParsingError<'_>,
-        >(wire, &mut BgpParsingContext::default(), false, expected);
+        >(
+            wire,
+            &mut BgpParsingContext::default(),
+            netcalyx_bgp_pkt::wire::deserializer::MessageDirection::Inbound,
+            false,
+            expected,
+        );
         test_write(expected, wire)?;
     }
     Ok(())
@@ -1089,7 +1102,7 @@ fn test_loc_peer_tlvs() -> Result<(), crate::wire::serializer::v4::RouteMonitori
 
 #[test]
 fn test_loc_peer_tlvs_bad_data() {
-    use netcalyx_parse_utils::ReadablePduWithTwoInputs;
+    use netcalyx_parse_utils::ReadablePduWithThreeInputs;
 
     let bad_wires: Vec<Vec<u8>> = vec![
         // Origin VRF with invalid UTF-8
@@ -1104,14 +1117,19 @@ fn test_loc_peer_tlvs_bad_data() {
             Span<'_>,
             RouteMonitoringTlv,
             LocatedRouteMonitoringTlvParsingError<'_>,
-        > = RouteMonitoringTlv::from_wire(Span::new(wire), &mut ctx, false);
+        > = RouteMonitoringTlv::from_wire(
+            Span::new(wire),
+            &mut ctx,
+            netcalyx_bgp_pkt::wire::deserializer::MessageDirection::Inbound,
+            false,
+        );
         assert!(parsed.is_err(), "bad wire was accepted: {wire:?}");
     }
 }
 
 #[test]
 fn test_loc_peer_tlvs_empty_vrf_name() {
-    use netcalyx_parse_utils::ReadablePduWithTwoInputs;
+    use netcalyx_parse_utils::ReadablePduWithThreeInputs;
 
     let values = vec![
         RouteMonitoringTlvValue::OriginVrf(String::new()),
@@ -1120,7 +1138,7 @@ fn test_loc_peer_tlvs_empty_vrf_name() {
     ];
     for value in values {
         assert_eq!(
-            RouteMonitoringTlv::build(0, value),
+            RouteMonitoringTlv::build(RouteMonitoringTlvIndex::Message, value),
             Err(RouteMonitoringTlvError::VrfTableNameStringIsEmpty)
         );
     }
@@ -1132,6 +1150,11 @@ fn test_loc_peer_tlvs_empty_vrf_name() {
         Span<'_>,
         RouteMonitoringTlv,
         LocatedRouteMonitoringTlvParsingError<'_>,
-    > = RouteMonitoringTlv::from_wire(Span::new(&wire), &mut ctx, false);
+    > = RouteMonitoringTlv::from_wire(
+        Span::new(&wire),
+        &mut ctx,
+        netcalyx_bgp_pkt::wire::deserializer::MessageDirection::Inbound,
+        false,
+    );
     assert!(parsed.is_err());
 }
