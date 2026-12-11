@@ -35,8 +35,8 @@ use crate::yang_push::{
     DeleteAllPayload, DeletePayload, EnrichmentOperation, UpsertPayload, Weight,
 };
 use chrono::Utc;
-use netcalyx_udp_notif_pkt::decoded::{UdpNotifPacketDecoded, UdpNotifPayload};
 use netcalyx_udp_notif_service::{OTL_UDP_NOTIF_PUBLISHER_ID_KEY, SessionInfo};
+use netcalyx_yang_push::model::decoded::{UdpNotifPacketDecoded, UdpNotifPayload};
 use netcalyx_yang_push::model::telemetry::{
     DataCollectionManifest, EventType, Label, NetworkOperatorMetadata, SessionProtocol,
     TelemetryMessage, TelemetryMessageMetadata, TelemetryMessageWrapper,
@@ -601,16 +601,18 @@ mod tests {
     use super::*;
     use bytes::Bytes;
     use chrono::TimeZone;
-    use netcalyx_netconf_proto::yang_push::identities::{Encoding, Transport};
-    use netcalyx_netconf_proto::yang_push::subscription::{UpdateTrigger, YangPushModuleVersion};
-    use netcalyx_netconf_proto::yang_push::types::SubscriptionId;
-    use netcalyx_netconf_proto::yanglib::DatastoreName;
-    use netcalyx_udp_notif_pkt::decoded::UdpNotifPacketDecoded;
-    use netcalyx_udp_notif_pkt::notification::Target;
     use netcalyx_udp_notif_pkt::raw::{MediaType, UdpNotifPacket};
+    use netcalyx_yang_push::model::decoded::UdpNotifPacketDecoded;
+    use netcalyx_yang_push::model::notification::Target;
     use netcalyx_yang_push::model::telemetry::{
         CollectorInfo, Label, LabelValue, Platform, SystemInfo, SystemState,
     };
+    use netcalyx_yang_push::model::yang_push::identities::{Encoding, Transport};
+    use netcalyx_yang_push::model::yang_push::subscription::{
+        UpdateTrigger, YangPushModuleVersion,
+    };
+    use netcalyx_yang_push::model::yang_push::types::SubscriptionId;
+    use netcalyx_yang_push::model::yanglib::DatastoreName;
     use opentelemetry::global;
     use serde_json::json;
     use std::collections::HashMap;

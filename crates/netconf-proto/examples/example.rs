@@ -17,10 +17,7 @@
 use clap::Parser;
 use netcalyx_netconf_proto::capabilities::{Capability, NetconfVersion};
 use netcalyx_netconf_proto::client::{NetconfSshConnectConfig, SshAuth, SshHandler, connect};
-use netcalyx_netconf_proto::xml_utils::{XmlSerialize, XmlWriter};
-use netcalyx_netconf_proto::yanglib::PermissiveVersionChecker;
 use std::collections::HashSet;
-use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::info;
@@ -44,6 +41,14 @@ struct Args {
     /// Optional password for the private key
     #[clap(long)]
     key_pass: Option<String>,
+
+    /// Name of the YANG module to get with `<get-schema>`
+    #[clap(long, default_value = "ietf-interfaces")]
+    module: String,
+
+    /// Revision of the YANG module, if the device has more than one
+    #[clap(long)]
+    revision: Option<String>,
 }
 
 fn init_tracing() -> Result<(), Box<dyn std::error::Error>> {
@@ -117,44 +122,10 @@ pub async fn main() -> anyhow::Result<()> {
     let mut client = connect(config).await?;
     info!("Connected to server with caps: {:?}", client.peer_caps());
 
-    let (yang_lib, schemas) = client
-        .load_from_modules(&["ietf-interfaces", "ietf-ip"], &PermissiveVersionChecker)
-        .await
-        .expect("Failed to load dependency graph");
-
-    eprintln!("Loaded YANG Library");
-    let writer = quick_xml::writer::Writer::new(io::Cursor::new(Vec::new()));
-    let mut writer = XmlWriter::new(writer);
-    yang_lib.xml_serialize(&mut writer)?;
-    let serialize_str = String::from_utf8(writer.into_inner().into_inner())
-        .expect("Serialized value is not valid UTF-8");
-    eprintln!("{serialize_str}");
-    eprintln!("-----------");
-
-    eprintln!("Topological sort");
-    let graph = yang_lib
-        .to_graph(&schemas)
-        .expect("convert yang library to graph");
-    println!(
-        "{:?}",
-        petgraph::dot::Dot::with_config(&graph, &[petgraph::dot::Config::EdgeNoLabel])
-    );
-    let mut root_nodes = HashSet::new();
-    for node_idx in graph.node_indices() {
-        let in_degree: usize = graph
-            .neighbors_directed(node_idx, petgraph::Direction::Outgoing)
-            .count();
-        if in_degree == 0 {
-            root_nodes.insert(*graph.node_weight(node_idx).unwrap());
-        }
-    }
-    let topo_sorted = petgraph::algo::toposort(&graph, None).expect("Graph should be acyclic");
-    for module in topo_sorted {
-        eprintln!("Module {}", graph.node_weight(module).unwrap());
-    }
-    for root_node in root_nodes {
-        eprintln!("Root node {root_node}");
-    }
+    let schema = client
+        .get_schema(&args.module, args.revision.as_deref())
+        .await?;
+    println!("{schema}");
     client.close().await?;
     Ok(())
 }

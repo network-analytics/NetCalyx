@@ -15,9 +15,9 @@
 
 use super::{BufferError, ClearCacheReport, PeerCache, PeerCacheError, SchemaState, Tracking};
 use crate::ContentId;
+use crate::model::notification::Target;
 use crate::yang_schema::store::SubscriptionInfo;
 use bytes::Bytes;
-use netcalyx_udp_notif_pkt::notification::Target;
 use netcalyx_udp_notif_pkt::raw::{MediaType, UdpNotifPacket};
 use netcalyx_udp_notif_service::{SessionInfo, UdpNotifRequest};
 use std::collections::HashMap;

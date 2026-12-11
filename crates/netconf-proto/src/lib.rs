@@ -17,8 +17,10 @@
 //! Low-level NETCONF protocol types and helpers.
 //!
 //! This crate provides the NETCONF message model, XML parsing/serialization
-//! traits, SSH client wiring, and YANG library utilities. It is designed as a
-//! building block for higher-level NETCONF or telemetry services.
+//! traits and SSH client wiring. It treats the content of NETCONF messages as
+//! opaque XML: YANG data models (YANG Library, YANG-Push, ...) live in the
+//! crates that need them. It is designed as a building block for higher-level
+//! NETCONF or telemetry services.
 //!
 //! Start with [client] for SSH connectivity and session helpers, and [protocol]
 //! for the message types, and [xml_utils] for XML parsing and writing
@@ -31,11 +33,6 @@ pub mod client;
 pub mod codec;
 pub mod protocol;
 pub mod xml_utils;
-pub mod xpath;
-pub mod yang_module_cache;
-pub mod yang_push;
-pub mod yanglib;
-pub mod yangparser;
 
 pub(crate) const NETCONF_NS_STR: &str = "urn:ietf:params:xml:ns:netconf:base:1.0";
 pub(crate) const NETCONF_NS: Namespace<'static> = Namespace(NETCONF_NS_STR.as_bytes());
@@ -43,14 +40,6 @@ pub(crate) const NETCONF_MONITORING_NS_STR: &str =
     "urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring";
 pub(crate) const NETCONF_MONITORING_NS: Namespace<'static> =
     Namespace(NETCONF_MONITORING_NS_STR.as_bytes());
-pub(crate) const YANG_LIBRARY_NS_STR: &str = "urn:ietf:params:xml:ns:yang:ietf-yang-library";
-pub(crate) const YANG_LIBRARY_NS: Namespace<'static> = Namespace(YANG_LIBRARY_NS_STR.as_bytes());
-pub(crate) const YANG_LIBRARY_AUGMENTED_BY_NS_STR: &str =
-    "urn:ietf:params:xml:ns:yang:ietf-yang-library-augmentedby";
-pub(crate) const YANG_LIBRARY_AUGMENTED_BY_NS: Namespace<'static> =
-    Namespace(YANG_LIBRARY_AUGMENTED_BY_NS_STR.as_bytes());
-pub(crate) const YANG_LIBRARY_AUGMENTED_BY_MODULE: &str = "ietf-yang-library-augmentedby";
-pub(crate) const YANG_DATASTORES_NS_STR: &str = "urn:ietf:params:xml:ns:yang:ietf-datastores";
 
 #[cfg(test)]
 mod tests {

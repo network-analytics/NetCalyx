@@ -28,7 +28,7 @@ use crate::harness::{
     CentiSeconds, Encoding, SubscriptionInfo, UpdateTrigger, YangPushModuleVersion,
     YangSchemaActor, YangSchemaActorConfig, YangSchemaResponse, assert_miss, hit, schema_names,
 };
-use netcalyx_udp_notif_pkt::notification::Target;
+use netcalyx_yang_push::model::notification::Target;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
@@ -571,6 +571,10 @@ async fn characterization_by_id_subtree_filters_are_rejected_after_loading() {
     let dir = tempfile::tempdir().unwrap();
     assert_by_id_miss(&fetch_by_id(&server, dir.path(), 13).await, 13);
     assert!(server.device().count(&RpcMatcher::GetSchema) > 0);
+    // The device work is done before the target is rejected, so the session
+    // is still closed gracefully.
+    settle(&server).await;
+    assert_eq!(server.device().count(&RpcMatcher::CloseSession), 1);
 
     let sub = SubscriptionXml::stream_subtree(14, "NETCONF", &[("if", IF_NS)], "<if:interfaces/>");
     let server = spawn(device_with(14, &sub)).await;

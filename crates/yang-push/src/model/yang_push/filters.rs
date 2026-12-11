@@ -23,10 +23,14 @@
 //! Each filter type implements [XmlSerialize] and [XmlDeserialize] for NETCONF
 //! XML round-tripping.
 
-use crate::xml_utils::{ParsingError, XmlDeserialize, XmlParser, XmlSerialize, XmlWriter};
-use crate::xpath::{find_xpath_prefixes, parse_node_test, split_location_path};
-use crate::yang_push::{SUBSCRIBED_NOTIFICATIONS_NS, YANG_PUSH_NS};
+use crate::model::xpath::{
+    find_xpath_prefixes, parse_node_test, read_xpath_with_namespaces, split_location_path,
+};
+use crate::model::yang_push::{SUBSCRIBED_NOTIFICATIONS_NS, YANG_PUSH_NS};
 use indexmap::map::IndexMap;
+use netcalyx_netconf_proto::xml_utils::{
+    ParsingError, XmlDeserialize, XmlParser, XmlSerialize, XmlWriter,
+};
 use quick_xml::events::{BytesText, Event};
 use quick_xml::name::Namespace;
 use serde::{Deserialize, Serialize};
@@ -669,7 +673,7 @@ impl<'a> XmlDeserialize<'a, DatastoreXPathFilter> for DatastoreXPathFilter {
                 expecting: "<datastore-xpath-filter>".to_string(),
                 found: parser.peek().clone().into_owned(),
             })??;
-        let (path, namespaces) = parser.read_xpath_with_namespaces()?;
+        let (path, namespaces) = read_xpath_with_namespaces(parser)?;
         parser.close()?;
         Ok(Self {
             namespaces: namespaces
@@ -857,7 +861,7 @@ impl<'a> XmlDeserialize<'a, StreamXPathFilter> for StreamXPathFilter {
                 expecting: "<stream-xpath-filter>".to_string(),
                 found: parser.peek().clone().into_owned(),
             })??;
-        let (path, namespaces) = parser.read_xpath_with_namespaces()?;
+        let (path, namespaces) = read_xpath_with_namespaces(parser)?;
         parser.close()?;
         Ok(Self {
             namespaces: namespaces

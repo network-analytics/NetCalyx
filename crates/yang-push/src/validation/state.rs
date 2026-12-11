@@ -22,8 +22,8 @@
 //! how to report the outcome of each operation.
 
 use crate::ContentId;
+use crate::model::yang_push::types::SubscriptionId;
 use crate::yang_schema::store::SubscriptionInfo;
-use netcalyx_netconf_proto::yang_push::types::SubscriptionId;
 use netcalyx_udp_notif_service::UdpNotifRequest;
 use rustc_hash::FxHashMap;
 use serde::Serialize;

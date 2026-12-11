@@ -21,15 +21,17 @@
 //! the top-level [`Subscription`].
 
 use super::*;
-use crate::tests::test_xml_value;
-use crate::xml_utils::{ParsingError, XmlDeserialize, XmlParser, XmlSerialize, XmlWriter};
-use crate::yang_push::filters::*;
-use crate::yang_push::identities::*;
-use crate::yang_push::subscription::*;
-use crate::yang_push::types::*;
-use crate::yanglib::DatastoreName;
+use crate::model::test_helpers::test_xml_value;
+use crate::model::yang_push::filters::*;
+use crate::model::yang_push::identities::*;
+use crate::model::yang_push::subscription::*;
+use crate::model::yang_push::types::*;
+use crate::model::yanglib::DatastoreName;
 use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
+use netcalyx_netconf_proto::xml_utils::{
+    ParsingError, XmlDeserialize, XmlParser, XmlSerialize, XmlWriter,
+};
 use quick_xml::events::Event;
 
 #[test]

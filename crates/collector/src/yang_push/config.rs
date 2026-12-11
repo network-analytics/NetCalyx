@@ -124,17 +124,17 @@ impl YangConverter<EnrichedNotification, TelemetryYangConverterError> for Teleme
 mod tests {
     use super::*;
     use chrono::TimeZone;
-    use netcalyx_netconf_proto::yang_push::identities::{Encoding, Transport};
-    use netcalyx_netconf_proto::yang_push::subscription::YangPushModuleVersion;
     use netcalyx_udp_notif_service::SessionInfo;
     use netcalyx_yang_push::model::telemetry::*;
+    use netcalyx_yang_push::model::yang_push::identities::{Encoding, Transport};
+    use netcalyx_yang_push::model::yang_push::subscription::YangPushModuleVersion;
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
     fn create_test_subscription_info(ip: IpAddr) -> SubscriptionInfo {
         SubscriptionInfo::new(
             ip,
             1,
-            netcalyx_udp_notif_pkt::notification::Target::new_datastore(
+            netcalyx_yang_push::model::notification::Target::new_datastore(
                 "ietf-datastores:operational".to_string(),
                 either::Right("/test-path".to_string()),
             ),
@@ -143,7 +143,7 @@ mod tests {
             Some(Encoding::Json),
             None,
             Some(
-                netcalyx_netconf_proto::yang_push::subscription::UpdateTrigger::OnChange {
+                netcalyx_yang_push::model::yang_push::subscription::UpdateTrigger::OnChange {
                     dampening_period: None,
                     sync_on_start: Some(true),
                     excluded_change: None,

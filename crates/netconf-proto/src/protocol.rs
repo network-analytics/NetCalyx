@@ -18,8 +18,7 @@
 
 use crate::capabilities::Capability;
 use crate::xml_utils::{ParsingError, XmlDeserialize, XmlParser, XmlSerialize, XmlWriter};
-use crate::yanglib::YangLibrary;
-use crate::{NETCONF_MONITORING_NS, NETCONF_NS, YANG_LIBRARY_NS};
+use crate::{NETCONF_MONITORING_NS, NETCONF_NS};
 use indexmap::IndexMap;
 use quick_xml::XmlVersion;
 use quick_xml::escape::resolve_predefined_entity;
@@ -29,7 +28,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::io;
 use std::str::FromStr;
-use std::sync::Arc;
 
 pub(crate) fn decode_html_entities(s: &str) -> String {
     s.replace("&quot;", "\"")
@@ -821,9 +819,6 @@ pub enum WellKnownOperation {
     /// Retrieve running configuration and device state information.
     Get { filter: Filter },
 
-    /// Retrieve RFC8525 YANG Library
-    GetYangLibrary,
-
     /// Request graceful termination of a NETCONF session.
     ///
     /// [RFC 6241](https://www.rfc-editor.org/rfc/rfc6241.html).
@@ -1094,16 +1089,6 @@ impl XmlSerialize for WellKnownOperation {
                 error_option,
                 edit_content,
             ),
-            Self::GetYangLibrary => {
-                let subtree = r#"<yang-library xmlns="urn:ietf:params:xml:ns:yang:ietf-yang-library">
-                    </yang-library>
-                    <modules-state xmlns="urn:ietf:params:xml:ns:yang:ietf-yang-library">
-                    </modules-state>"#;
-                Self::Get {
-                    filter: Filter::Subtree(subtree.into()),
-                }
-                .xml_serialize(writer)
-            }
             Self::Get { filter } => Self::serialize_get(writer, filter),
             Self::CloseSession => {
                 let close_session_start = writer.create_element("close-session");
@@ -1320,7 +1305,6 @@ pub enum RpcResponse {
 #[derive(PartialEq, Debug, Clone, Serialize, Deserialize)]
 pub enum WellKnownRpcResponse {
     YangSchema { schema: Box<str> },
-    YangLibrary(Arc<YangLibrary>),
     Data(Box<str>),
 }
 
@@ -1344,11 +1328,7 @@ impl<'a> XmlDeserialize<'a, WellKnownRpcResponse> for WellKnownRpcResponse {
         }
         if let Some(_data) = parser.maybe_open(Some(NETCONF_NS), "data")? {
             parser.skip_text()?;
-            if parser.is_tag(Some(YANG_LIBRARY_NS), "yang-library") {
-                let yang_lib = YangLibrary::xml_deserialize(parser)?;
-                return Ok(Self::YangLibrary(Arc::new(yang_lib)));
-            }
-            let data = parser.copy_buffer_till(b"data")?;
+            let data = parser.copy_buffer_till_in_scope(b"data")?;
             // close data
             parser.close()?;
             return Ok(Self::Data(data));
@@ -1379,12 +1359,6 @@ impl XmlSerialize for WellKnownRpcResponse {
                 if ns_added {
                     writer.pop_namespace_binding();
                 }
-            }
-            Self::YangLibrary(library) => {
-                let data_start = writer.create_element("data");
-                writer.write_event(Event::Start(data_start.clone()))?;
-                library.xml_serialize(writer)?;
-                writer.write_event(Event::End(data_start.to_end()))?;
             }
             Self::Data(data) => {
                 let data_start = writer.create_element("data");
@@ -2061,7 +2035,6 @@ mod tests {
     use super::*;
     use crate::capabilities::{NetconfVersion, StandardCapability, YangCapability};
     use crate::tests::{test_parse_error, test_xml_value, test_xml_value_owned};
-    use crate::yanglib::{Datastore, DatastoreName, Module, ModuleSet, Schema};
     use quick_xml::events::{BytesEnd, BytesStart};
 
     #[test]
@@ -3244,101 +3217,6 @@ mod tests {
         );
 
         test_xml_value(get_schema_response_str, get_schema_response)?;
-        Ok(())
-    }
-
-    #[test]
-    fn test_yang_library_rfc8525() -> Result<(), ParsingError> {
-        // RFC 8525 Appendix C - Example YANG Library Instance for an Advanced
-        // Server
-        let library_str = r#"<yang-library xmlns="urn:ietf:params:xml:ns:yang:ietf-yang-library" xmlns:ds="urn:ietf:params:xml:ns:yang:ietf-datastores">
-     <module-set>
-       <name>state-only-modules</name>
-       <module>
-         <name>ietf-hardware</name>
-         <revision>2018-03-13</revision>
-         <namespace>
-           urn:ietf:params:xml:ns:yang:ietf-hardware
-         </namespace>
-         <deviation>example-vendor-hardware-deviations</deviation>
-       </module>
-       <module>
-         <name>ietf-routing</name>
-         <revision>2018-03-13</revision>
-         <namespace>
-           urn:ietf:params:xml:ns:yang:ietf-routing
-         </namespace>
-         <feature>multiple-ribs</feature>
-         <feature>router-id</feature>
-       </module>
-     </module-set>
-     <schema>
-       <name>state-schema</name>
-       <module-set>state-only-modules</module-set>
-     </schema>
-     <datastore>
-       <name>ds:operational</name>
-       <schema>state-schema</schema>
-     </datastore>
-     <content-id>14782ab9bd56b92aacc156a2958fbe12312fb285</content-id>
-   </yang-library>"#;
-
-        let input_str = format!(
-            r#"<?xml version='1.0' encoding='UTF-8'?>
-<rpc-reply xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" xmlns:nc="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="urn:uuid:a8ba4055-2d26-431f-ad49-620f073b921c">
-  <data>
-  {library_str}</data></rpc-reply>"#
-        );
-
-        let expected_library = YangLibrary::new(
-            "14782ab9bd56b92aacc156a2958fbe12312fb285".into(),
-            vec![ModuleSet::new(
-                "state-only-modules".into(),
-                vec![
-                    Module::new(
-                        "ietf-hardware".into(),
-                        Some("2018-03-13".into()),
-                        "urn:ietf:params:xml:ns:yang:ietf-hardware".into(),
-                        Box::new([]),
-                        Box::new(["example-vendor-hardware-deviations".into()]),
-                        Box::new([]),
-                        Box::new([]),
-                        Box::new([]),
-                    ),
-                    Module::new(
-                        "ietf-routing".into(),
-                        Some("2018-03-13".into()),
-                        "urn:ietf:params:xml:ns:yang:ietf-routing".into(),
-                        Box::new(["multiple-ribs".into(), "router-id".into()]),
-                        Box::new([]),
-                        Box::new([]),
-                        Box::new([]),
-                        Box::new([]),
-                    ),
-                ],
-                vec![],
-            )],
-            vec![Schema::new(
-                "state-schema".into(),
-                Box::new(["state-only-modules".into()]),
-            )],
-            vec![Datastore::new(
-                DatastoreName::Operational,
-                "state-schema".into(),
-            )],
-        );
-        let expect_rpc_reply = RpcReplyContent::ErrorsAndData {
-            errors: vec![],
-            responses: RpcResponse::WellKnown(WellKnownRpcResponse::YangLibrary(Arc::new(
-                expected_library,
-            ))),
-        };
-        let expected = NetConfMessage::RpcReply(RpcReply::new(
-            Some("urn:uuid:a8ba4055-2d26-431f-ad49-620f073b921c".into()),
-            expect_rpc_reply,
-        ));
-
-        test_xml_value(&input_str, expected)?;
         Ok(())
     }
 }

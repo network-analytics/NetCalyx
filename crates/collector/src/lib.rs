@@ -34,7 +34,6 @@ use netcalyx_bmp_service::supervisor::BmpSupervisorHandle;
 use netcalyx_flow_pkt::FlowInfo;
 use netcalyx_flow_service::FlowRequest;
 use netcalyx_flow_service::flow_supervisor::FlowCollectorsSupervisorActorHandle;
-use netcalyx_netconf_proto::yang_module_cache::YangModuleCache;
 use netcalyx_udp_notif_pkt::raw::MediaType;
 use netcalyx_udp_notif_service::UdpNotifRequest;
 use netcalyx_udp_notif_service::supervisor::UdpNotifSupervisorHandle;
@@ -44,6 +43,7 @@ use netcalyx_yang_push::model::telemetry::{
 use netcalyx_yang_push::validation::ValidationActorHandle;
 use netcalyx_yang_push::yang_schema::actor::YangSchemaActorHandle;
 use netcalyx_yang_push::yang_schema::fetcher::{NetconfYangLibraryFetcher, RetryConfig};
+use netcalyx_yang_push::yang_schema::yang_module_cache::YangModuleCache;
 use shadow_rs::shadow;
 use std::net::IpAddr;
 use std::path::PathBuf;

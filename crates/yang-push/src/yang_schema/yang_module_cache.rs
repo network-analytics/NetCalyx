@@ -20,7 +20,7 @@
 //! revision date ([RFC 7950], §11).  A single instance of
 //! [`YangModuleCache`] can therefore be shared across all routers and all SSH
 //! sessions: once a module is fetched from any device, subsequent calls to
-//! [`NetConfSshClient::get_yang_module`](crate::client::NetConfSshClient::get_yang_module)
+//! [`YangSchemaBuilder::get_yang_module`](crate::yang_schema::builder::YangSchemaBuilder::get_yang_module)
 //! skip the NETCONF `get-schema` RPC entirely.
 //!
 //! Note: the NETCONF RPC is still called `get-schema` (per [RFC 6022]), but
@@ -109,7 +109,7 @@ pub struct YangModuleCacheStats {
 /// Keyed by `(module_name, revision)`.  The value is the raw module text as
 /// returned by a NETCONF `get-schema` RPC, stored as `Arc<str>` so that cache
 /// hits — and the value handed back by
-/// [`NetConfSshClient::get_yang_module`](crate::client::NetConfSshClient::get_yang_module)
+/// [`YangSchemaBuilder::get_yang_module`](crate::yang_schema::builder::YangSchemaBuilder::get_yang_module)
 /// — are cheap pointer clones rather than full string copies.  (Feeding a
 /// module into the `ModuleSetBuilder` still costs one copy, because the builder
 /// takes an owned `Box<str>`.)

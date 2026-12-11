@@ -24,6 +24,9 @@
 //! It performs no channel I/O: the actor executes the returned
 //! [`PacketOutcome`] (forward downstream or send a YANG schema lookup).
 
+use crate::model::decoded::{UdpNotifPacketDecoded, UdpNotifPayload};
+use crate::model::notification::NotificationVariant;
+use crate::model::yang_push::types::SubscriptionId;
 use crate::validation::state::{
     BufferError, ClearCacheReport, PeerCache, PeerCacheError, Resolved, SchemaState, Tracking,
     YangPushCacheSnapshot,
@@ -36,9 +39,6 @@ use crate::validation::subscription::{build_subscription_info, check_xpath_targe
 use crate::yang_schema::actor::{YangSchemaLookupCommand, YangSchemaResponse};
 use crate::yang_schema::store::{SubscriptionInfo, YangLibraryReference};
 use crate::{ContentId, OTL_YANG_PUSH_SUBSCRIPTION_ID_KEY};
-use netcalyx_netconf_proto::yang_push::types::SubscriptionId;
-use netcalyx_udp_notif_pkt::decoded::{UdpNotifPacketDecoded, UdpNotifPayload};
-use netcalyx_udp_notif_pkt::notification::NotificationVariant;
 use netcalyx_udp_notif_pkt::raw::UdpNotifPacket;
 use netcalyx_udp_notif_service::{SessionInfo, UdpNotifRequest};
 use std::collections::VecDeque;

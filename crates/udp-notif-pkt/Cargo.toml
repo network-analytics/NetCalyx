@@ -9,7 +9,7 @@ license = "Apache-2.0"
 readme = "README.md"
 repository = "https://github.com/network-analytics/NetCalyx"
 description = """
-UDP-Notif (draft-ietf-netconf-udp-notif) packet library for YANG-Push streaming telemetry. Provides zero-copy wire format handling, automatic JSON/CBOR deserialization, and type-safe access to RFC 8639/8641 subscription notifications.
+UDP-Notif (draft-ietf-netconf-udp-notif) packet library for YANG-Push streaming telemetry. Provides zero-copy wire format handling with the payload kept as raw bytes.
 """
 keywords = ["udp-notif", "netconf", "yang", "yang-push"]
 categories = ["network-programming", "parsing"]
@@ -19,7 +19,6 @@ categories = ["network-programming", "parsing"]
 netcalyx-locate = { workspace = true, optional = true }
 netcalyx-parse-utils = { workspace = true, optional = true }
 netcalyx-serde-macros = { workspace = true, optional = true }
-netcalyx-netconf-proto = { workspace = true }
 strum = { workspace = true }
 strum_macros = { workspace = true }
 
@@ -30,10 +29,6 @@ bytes = { workspace = true, features = ["serde"] }
 tokio-util = { workspace = true, default-features = false, features = ["codec"], optional = true }
 arbitrary = { workspace = true, optional = true }
 arbitrary_ext = { workspace = true, optional = true }
-serde_json = { workspace = true }
-chrono = { workspace = true, default-features = true, features = ["serde"] }
-ciborium = { workspace = true }
-either = { workspace = true }
 
 [features]
 default = ["serde", "codec"]

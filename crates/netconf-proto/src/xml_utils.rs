@@ -629,6 +629,66 @@ impl<'a, R: io::BufRead> XmlParser<'a, R> {
         Ok(ret.into())
     }
 
+    /// Like [`Self::copy_buffer_till`], but the copied fragment stays valid on
+    /// its own: every top-level element gets the namespace bindings in scope
+    /// at the current position that it doesn't declare itself.
+    ///
+    /// This keeps prefixes declared on ancestors (e.g. `xmlns:ds` on
+    /// `<rpc-reply>`) resolvable in the fragment, including prefixes used only
+    /// in values, such as the identityref `ds:running`.
+    pub fn copy_buffer_till_in_scope(&mut self, tag: &'_ [u8]) -> Result<Box<str>, ParsingError> {
+        if !self.parent_has_child() {
+            return Ok("".into());
+        }
+        let mut writer = quick_xml::writer::Writer::new(io::Cursor::new(Vec::new()));
+        let mut depth = 0usize;
+        loop {
+            if depth == 0
+                && let Event::End(b) = self.peek()
+                && b.local_name().into_inner() == tag
+            {
+                break;
+            }
+            match &self.current {
+                Event::Eof => return Err(ParsingError::Eof),
+                Event::Start(e) | Event::Empty(e) if depth == 0 => {
+                    let mut e = e.clone();
+                    let declared: HashSet<Vec<u8>> = e
+                        .attributes()
+                        .flatten()
+                        .map(|attr| attr.key.as_ref().to_vec())
+                        .collect();
+                    // At a top-level element the bindings in scope are the
+                    // ancestors' plus the element's own, which it declares.
+                    for (prefix, uri) in self.in_scope_namespaces() {
+                        let key = if prefix.is_empty() {
+                            "xmlns".to_string()
+                        } else {
+                            format!("xmlns:{prefix}")
+                        };
+                        if !declared.contains(key.as_bytes()) {
+                            e.push_attribute((key.as_str(), uri.as_str()));
+                        }
+                    }
+                    if matches!(self.current, Event::Start(_)) {
+                        writer.write_event(Event::Start(e))?;
+                    } else {
+                        writer.write_event(Event::Empty(e))?;
+                    }
+                }
+                event => writer.write_event(event.clone())?,
+            }
+            match &self.current {
+                Event::Start(_) => depth += 1,
+                Event::End(_) => depth -= 1,
+                _ => {}
+            }
+            self.next_event()?;
+        }
+        let ret = std::str::from_utf8(&writer.into_inner().into_inner())?.to_string();
+        Ok(ret.into())
+    }
+
     /// Copy every event between the current position and the end tag whose
     /// local name matches `tag`, recording which namespace prefixes are
     /// actually referenced inside.
@@ -753,25 +813,19 @@ impl<'a, R: io::BufRead> XmlParser<'a, R> {
         }
     }
 
-    pub fn read_xpath_with_namespaces(
-        &mut self,
-    ) -> Result<(Box<str>, IndexMap<String, String>), ParsingError> {
-        // Snapshot every prefix currently in scope BEFORE advancing the reader.
-        let mut all_namespaces = IndexMap::new();
+    /// Every namespace binding in scope at the current position, keyed by
+    /// prefix (the default namespace has an empty prefix). Inner declarations
+    /// shadow the ones on ancestor elements.
+    pub fn in_scope_namespaces(&self) -> IndexMap<String, String> {
+        let mut namespaces = IndexMap::new();
         for (decl, Namespace(ns)) in self.ns_reader().resolver().bindings() {
             let prefix = match decl {
                 PrefixDeclaration::Default => String::from(""),
                 PrefixDeclaration::Named(p) => String::from_utf8_lossy(p).into_owned(),
             };
-            all_namespaces.insert(prefix, String::from_utf8_lossy(ns).into_owned());
+            namespaces.insert(prefix, String::from_utf8_lossy(ns).into_owned());
         }
-        let path = self.tag_string()?;
-        let used_namespaces = crate::xpath::find_xpath_prefixes(&path);
-        let namespaces: IndexMap<String, String> = all_namespaces
-            .into_iter()
-            .filter(|(prefix, _)| used_namespaces.contains(prefix))
-            .collect();
-        Ok((path, namespaces))
+        namespaces
     }
 
     fn record_element_usage(
@@ -916,6 +970,34 @@ mod tests {
         assert_eq!(&*subtree.xml, "");
         assert!(subtree.namespaces.is_empty());
         parser.close().expect("close <filter/>");
+    }
+
+    /// Bindings declared on ancestors are declared again on every top-level
+    /// element of the copy, unless the element declares them itself.
+    #[test]
+    fn test_copy_buffer_till_in_scope_declares_ancestor_bindings() {
+        let xml = r#"<rpc-reply xmlns="urn:base" xmlns:ds="urn:ds"><data><yang-library xmlns="urn:yl"><name>ds:running</name></yang-library><modules-state xmlns="urn:yl"/><other/></data></rpc-reply>"#;
+        let mut parser = create_parser(xml);
+        parser
+            .open(Some(Namespace(b"urn:base")), "rpc-reply")
+            .unwrap();
+        parser.open(Some(Namespace(b"urn:base")), "data").unwrap();
+
+        let copied = parser.copy_buffer_till_in_scope(b"data").unwrap();
+
+        assert_eq!(
+            &*copied,
+            r#"<yang-library xmlns="urn:yl" xmlns:ds="urn:ds"><name>ds:running</name></yang-library><modules-state xmlns="urn:yl" xmlns:ds="urn:ds"/><other xmlns="urn:base" xmlns:ds="urn:ds"/>"#
+        );
+        parser.close().expect("close <data>");
+    }
+
+    #[test]
+    fn test_copy_buffer_till_in_scope_empty_element() {
+        let mut parser = create_parser(r#"<data xmlns:ds="urn:ds"/>"#);
+        parser.open(None, "data").expect("open <data/>");
+        assert_eq!(parser.copy_buffer_till_in_scope(b"data"), Ok("".into()));
+        parser.close().expect("close <data/>");
     }
 
     #[test]
@@ -1418,191 +1500,38 @@ mod tests {
     }
 
     #[test]
-    fn test_read_xpath_with_namespaces_basic_filter() {
-        // One prefix declared on the filter element, used in the path.
-        // Both should round-trip.
-        let xml = r#"<datastore-xpath-filter
-        xmlns="urn:ietf:params:xml:ns:yang:ietf-subscribed-notifications"
-        xmlns:ex="urn:example:debug">/ex:debug/ex:board-resouce-states</datastore-xpath-filter>"#;
+    fn test_in_scope_namespaces_inherits_ancestor_bindings() {
+        let xml = r#"<outer xmlns="urn:example:default" xmlns:a="urn:example:a">
+        <inner xmlns:b="urn:example:b">text</inner>
+    </outer>"#;
         let mut parser = create_parser(xml);
         parser
-            .open(
-                Some(Namespace(
-                    b"urn:ietf:params:xml:ns:yang:ietf-subscribed-notifications",
-                )),
-                "datastore-xpath-filter",
-            )
-            .expect("failed to open filter");
-
-        let (path, namespaces) = parser
-            .read_xpath_with_namespaces()
-            .expect("read_xpath_with_namespaces failed");
-
-        assert_eq!(path.as_ref(), "/ex:debug/ex:board-resouce-states");
-        assert_eq!(
-            namespaces,
-            IndexMap::from([("ex".to_string(), "urn:example:debug".to_string())]),
-        );
-    }
-
-    #[test]
-    fn test_read_xpath_with_namespaces_drops_unused_bindings() {
-        // Two prefixes declared, only one referenced. The default namespace
-        // and `unused:` must NOT appear in the result — this is the whole
-        // point of filtering by find_xpath_prefixes.
-        let xml = r#"<datastore-xpath-filter
-        xmlns="urn:ietf:params:xml:ns:yang:ietf-subscribed-notifications"
-        xmlns:if="urn:example:interfaces"
-        xmlns:unused="urn:example:not-referenced">/if:interfaces/if:interface</datastore-xpath-filter>"#;
-        let mut parser = create_parser(xml);
-        parser
-            .open(
-                Some(Namespace(
-                    b"urn:ietf:params:xml:ns:yang:ietf-subscribed-notifications",
-                )),
-                "datastore-xpath-filter",
-            )
-            .unwrap();
-
-        let (path, namespaces) = parser.read_xpath_with_namespaces().unwrap();
-
-        assert_eq!(path.as_ref(), "/if:interfaces/if:interface");
-        assert_eq!(
-            namespaces,
-            IndexMap::from([("if".to_string(), "urn:example:interfaces".to_string())]),
-        );
-    }
-
-    #[test]
-    fn test_read_xpath_with_namespaces_inherits_ancestor_bindings() {
-        // RFC 7950 §9.13.2 requires referenced prefixes to be in the XML
-        // namespace scope of the value's element — but "in scope" includes
-        // ancestor declarations. Here `if:` is declared on <filters>, not
-        // on <datastore-xpath-filter>, and must still be picked up.
-        let xml = r#"<filters
-        xmlns="urn:ietf:params:xml:ns:yang:ietf-subscribed-notifications"
-        xmlns:if="urn:example:interfaces">
-        <datastore-xpath-filter>/if:interfaces</datastore-xpath-filter>
-    </filters>"#;
-        let mut parser = create_parser(xml);
-        parser
-            .open(
-                Some(Namespace(
-                    b"urn:ietf:params:xml:ns:yang:ietf-subscribed-notifications",
-                )),
-                "filters",
-            )
+            .open(Some(Namespace(b"urn:example:default")), "outer")
             .unwrap();
         parser.skip_text().unwrap();
         parser
-            .open(
-                Some(Namespace(
-                    b"urn:ietf:params:xml:ns:yang:ietf-subscribed-notifications",
-                )),
-                "datastore-xpath-filter",
-            )
+            .open(Some(Namespace(b"urn:example:default")), "inner")
             .unwrap();
 
-        let (path, namespaces) = parser.read_xpath_with_namespaces().unwrap();
+        let namespaces = parser.in_scope_namespaces();
 
-        assert_eq!(path.as_ref(), "/if:interfaces");
-        assert_eq!(
-            namespaces,
-            IndexMap::from([("if".to_string(), "urn:example:interfaces".to_string())]),
-        );
+        assert_eq!(namespaces.get(""), Some(&"urn:example:default".to_string()));
+        assert_eq!(namespaces.get("a"), Some(&"urn:example:a".to_string()));
+        assert_eq!(namespaces.get("b"), Some(&"urn:example:b".to_string()));
     }
 
     #[test]
-    fn test_read_xpath_with_namespaces_inner_binding_shadows_ancestor() {
-        // Same prefix declared at two levels with different URIs — the
-        // resolver must return the inner one, since we snapshot bindings at
-        // the moment we're sitting on the filter element's start tag.
+    fn test_in_scope_namespaces_inner_binding_shadows_ancestor() {
         let xml = r#"<outer xmlns:p="urn:example:wrong">
-        <datastore-xpath-filter
-            xmlns="urn:ietf:params:xml:ns:yang:ietf-subscribed-notifications"
-            xmlns:p="urn:example:right">/p:foo</datastore-xpath-filter>
+        <inner xmlns:p="urn:example:right">text</inner>
     </outer>"#;
         let mut parser = create_parser(xml);
         parser.open(None, "outer").unwrap();
         parser.skip_text().unwrap();
-        parser
-            .open(
-                Some(Namespace(
-                    b"urn:ietf:params:xml:ns:yang:ietf-subscribed-notifications",
-                )),
-                "datastore-xpath-filter",
-            )
-            .unwrap();
+        parser.open(None, "inner").unwrap();
 
-        let (path, namespaces) = parser.read_xpath_with_namespaces().unwrap();
+        let namespaces = parser.in_scope_namespaces();
 
-        assert_eq!(path.as_ref(), "/p:foo");
-        assert_eq!(
-            namespaces,
-            IndexMap::from([("p".to_string(), "urn:example:right".to_string())]),
-        );
-    }
-
-    #[test]
-    fn test_read_xpath_with_namespaces_undeclared_prefix_is_silently_dropped() {
-        // RFC 7950 §9.13.2 says prefixes used in an instance value MUST be
-        // declared in scope. If a sender violates that, find_xpath_prefixes
-        // still extracts `bogus`, but no binding exists to map it to a URI,
-        // so it's filtered out of the result. The function favors permissive
-        // parsing over rejecting malformed input.
-        let xml = r#"<datastore-xpath-filter
-        xmlns="urn:ietf:params:xml:ns:yang:ietf-subscribed-notifications">/bogus:foo</datastore-xpath-filter>"#;
-        let expected: IndexMap<String, String> = IndexMap::new();
-
-        let mut parser = create_parser(xml);
-        parser
-            .open(
-                Some(Namespace(
-                    b"urn:ietf:params:xml:ns:yang:ietf-subscribed-notifications",
-                )),
-                "datastore-xpath-filter",
-            )
-            .unwrap();
-
-        let (path, namespaces) = parser.read_xpath_with_namespaces().unwrap();
-
-        assert_eq!(path.as_ref(), "/bogus:foo");
-        assert_eq!(namespaces, expected);
-    }
-
-    #[test]
-    fn test_read_xpath_with_namespaces_multiple_modules_and_literal_prefixes() {
-        // `t:` appears only inside a predicate string literal shaped like a
-        // whole QName; its binding must still be kept so the fetcher can
-        // resolve the module and normalize_path can rewrite the literal
-        // (see find_xpath_prefixes). `if:` is a live node-name prefix and
-        // must be kept too.
-        let xml = r#"<datastore-xpath-filter
-        xmlns="urn:ietf:params:xml:ns:yang:ietf-subscribed-notifications"
-        xmlns:if="urn:example:interfaces"
-        xmlns:t="urn:example:if-types">/if:interfaces/if:interface[if:type='t:ethernetCsmacd']</datastore-xpath-filter>"#;
-        let mut parser = create_parser(xml);
-        parser
-            .open(
-                Some(Namespace(
-                    b"urn:ietf:params:xml:ns:yang:ietf-subscribed-notifications",
-                )),
-                "datastore-xpath-filter",
-            )
-            .unwrap();
-
-        let (path, namespaces) = parser.read_xpath_with_namespaces().unwrap();
-
-        assert_eq!(
-            path.as_ref(),
-            "/if:interfaces/if:interface[if:type='t:ethernetCsmacd']",
-        );
-        assert_eq!(
-            namespaces,
-            IndexMap::from([
-                ("if".to_string(), "urn:example:interfaces".to_string()),
-                ("t".to_string(), "urn:example:if-types".to_string()),
-            ]),
-        );
+        assert_eq!(namespaces.get("p"), Some(&"urn:example:right".to_string()));
     }
 }

@@ -19,7 +19,9 @@ use clap::Parser;
 use netcalyx_netconf_proto::capabilities::{Capability, NetconfVersion};
 use netcalyx_netconf_proto::client::{NetconfSshConnectConfig, SshAuth, SshHandler, connect};
 use netcalyx_netconf_proto::xml_utils::{XmlDeserialize, XmlSerialize, XmlWriter};
-use netcalyx_netconf_proto::yanglib::{PermissiveVersionChecker, YangLibrary};
+use netcalyx_yang_push::model::yanglib::{PermissiveVersionChecker, YangLibrary};
+use netcalyx_yang_push::yang_schema::builder::YangSchemaBuilder;
+use netcalyx_yang_push::yang_schema::yang_module_cache::YangModuleCache;
 use quick_xml::NsReader;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -35,20 +37,12 @@ const MODULE_STATE: &str = r#"
 "#;
 
 #[derive(clap::Parser, Debug)]
-#[command(
-    group(
-        clap::ArgGroup::new("schema-registry")
-            .args(&["registry_url"])
-            .requires_all(&["registry_url", "subject"])
-            .multiple(false)
-    ),
-    group(
-        clap::ArgGroup::new("extend-yang-lib")
-            .args(&["extend_yang_lib", "yang_dep_path"])
-            .requires_all(&["extend_yang_lib", "yang_dep_path", "subject"])
-            .multiple(true)
-    ),
-)]
+#[command(group(
+    clap::ArgGroup::new("extend-yang-lib")
+        .args(&["extend_yang_lib", "yang_dep_path"])
+        .requires_all(&["extend_yang_lib", "yang_dep_path"])
+        .multiple(true)
+))]
 struct Args {
     #[arg(help = "Host address (IP:port or hostname:port)")]
     host: String,
@@ -69,22 +63,8 @@ struct Args {
     #[clap(short, long)]
     output: Option<String>,
 
-    /// Kafka Schema registry URL to register to
-    /// If --extend-yang-lib is enabled, then the extended YANG library
-    /// is registered, otherwise only the schemas retrieved from the router are
-    /// registered.
-    #[clap(short, long)]
-    registry_url: Option<String>,
-
-    /// Subject prefix to be used when registering to the schema registry.
-    /// Then {subject_prefix}{subject} is used as the subject name.
-    subject_prefix: Option<String>,
-
     /// List of initial YANG modules to load (typically the ones in the
     /// subscription started).
-    ///
-    /// When registering with the schema registry, the
-    /// module defined by --main-module is considered the root and main schema.
     #[clap(short, long)]
     modules: Vec<String>,
 
@@ -101,11 +81,6 @@ struct Args {
     /// YANG dependencies search path
     #[clap(short = 'd', long)]
     yang_dep_path: Option<String>,
-
-    /// The main module to be used as the subject of the subscription
-    /// in the schema registry; e.g., ietf-telemetry-message.
-    #[clap(short, long)]
-    subject: Option<String>,
 }
 
 fn init_tracing() -> Result<(), Box<dyn std::error::Error>> {
@@ -160,7 +135,8 @@ pub async fn main() -> anyhow::Result<()> {
         "loading router yang library from {} to obtain the seed modules",
         args.host
     );
-    let router_yang_lib = client.get_yang_library().await?;
+    let mut builder = YangSchemaBuilder::new(&mut client, host.ip(), YangModuleCache::new());
+    let router_yang_lib = builder.get_yang_library().await?;
 
     let modules = args
         .modules
@@ -174,10 +150,11 @@ pub async fn main() -> anyhow::Result<()> {
         args.host
     );
 
-    let (mut yang_lib, mut schemas) = client
+    let (mut yang_lib, mut schemas) = builder
         .load_from_modules(modules.as_slice(), &PermissiveVersionChecker)
         .await
         .expect("Failed to load dependency graph from router");
+    client.close().await?;
     info!(
         "created a the yang library for the dependencies with {} schemas total",
         schemas.len()
@@ -248,43 +225,6 @@ pub async fn main() -> anyhow::Result<()> {
             info!("writing inverted dependency graph to stdout in DOT format");
             println!("{dot:?}");
         }
-    }
-
-    if let Some(url) = &args.registry_url {
-        use schema_registry_client::rest::schema_registry_client::Client;
-        if args.modules.is_empty() {
-            return Err(anyhow!("no schemas defined to obtain from the router"));
-        }
-        let subject = args
-            .subject
-            .ok_or(anyhow!("no subject schema is defined for the subscription"))?;
-        if yang_lib.find_module(&subject).is_none() {
-            return Err(anyhow!(
-                "the subject schema `{subject}` does not exist in the yang library"
-            ));
-        }
-        info!("writing schemas to registry URL {url} with root schema `{subject}`");
-        // Setup connection to schema registry
-        let client_conf =
-            schema_registry_client::rest::client_config::ClientConfig::new(vec![url.to_string()]);
-        let sr_client =
-            schema_registry_client::rest::schema_registry_client::SchemaRegistryClient::new(
-                client_conf,
-            );
-        let registered_schema = yang_lib
-            .register_schema(
-                &subject,
-                args.subject_prefix.as_deref(),
-                &schemas,
-                &sr_client,
-            )
-            .await
-            .map_err(|x| anyhow!(x))?;
-
-        info!(
-            "registered schemas for {subject} with subject `{:?}` and ID `{:?}`",
-            registered_schema.subject, registered_schema.id
-        );
     }
 
     Ok(())

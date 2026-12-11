@@ -31,10 +31,10 @@
 use anyhow::Result;
 use clap::Parser;
 use futures_util::StreamExt;
-use netcalyx_netconf_proto::yanglib::{
+use netcalyx_yang_push::model::yanglib::{
     Datastore, DatastoreName, Module, ModuleSet, Schema, Submodule, YangLibrary,
 };
-use netcalyx_netconf_proto::yangparser::extract_yang_metadata;
+use netcalyx_yang_push::model::yangparser::extract_yang_metadata;
 use netcalyx_yang_push::yang_schema::store::{SubscriptionInfo, YangLibraryReference};
 use rdkafka::TopicPartitionList;
 use rdkafka::config::ClientConfig;

@@ -21,10 +21,10 @@
 //! # Exports and Definitions
 //!
 //! ## Submodules
-//! - [yang_schema]: Stores YANG libraries and fetches missing ones from
-//!   devices, behind an actor.
-//! - [model]: Contains the data models or structures used IETF Telemetry
-//!   Message.
+//! - [yang_schema]: Stores YANG libraries and builds missing ones from devices,
+//!   behind an actor.
+//! - [model]: YANG data models: YANG-Push, YANG Library, UDP-Notif
+//!   notifications and the IETF Telemetry Message.
 //! - [validation]: Implements validation mechanisms for YANG-Push messages.
 //!
 //! ## Type Definitions

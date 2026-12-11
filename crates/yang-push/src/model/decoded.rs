@@ -16,10 +16,10 @@
 
 //! UDP-Notif packet decoding and payload handling.
 //!
-//! This module provides types and functionality for decoding [crate::raw]
-//! UDP-Notif packets into structured Rust types. It supports both the current
-//! IETF YANG-Push notification envelope format and the legacy notification
-//! format.
+//! This module provides types and functionality for decoding
+//! [netcalyx_udp_notif_pkt::raw] UDP-Notif packets into structured Rust types.
+//! It supports both the current IETF YANG-Push notification envelope format and
+//! the legacy notification format.
 //!
 //! # Main Types
 //!
@@ -38,8 +38,8 @@
 //! # Example
 //!
 //! ```ignore
-//! use crate::UdpNotifPacket;
-//! use crate::dp_notif::UdpNotifPacketDecoded;
+//! use netcalyx_udp_notif_pkt::raw::UdpNotifPacket;
+//! use netcalyx_yang_push::model::decoded::{UdpNotifPacketDecoded, UdpNotifPayload};
 //!
 //! let packet: UdpNotifPacket = /* ... */;
 //! let decoded: UdpNotifPacketDecoded = (&packet).try_into()?;
@@ -54,10 +54,12 @@
 //! }
 //! ```
 
-use crate::notification::{
+use crate::model::notification::{
     NotificationEnvelope, NotificationLegacy, NotificationVariant, NotificationVariantType,
 };
-use crate::raw::{MediaType, UDP_NOTIF_V1, UdpNotifOption, UdpNotifOptionCode, UdpNotifPacket};
+use netcalyx_udp_notif_pkt::raw::{
+    MediaType, UDP_NOTIF_V1, UdpNotifOption, UdpNotifOptionCode, UdpNotifPacket,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -210,14 +212,14 @@ impl TryFrom<&UdpNotifPacket> for UdpNotifPacketDecoded {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::notification::{
+    use crate::model::notification::{
         NotificationEnvelope, NotificationLegacy, NotificationVariant, SubscriptionStartedModified,
         Target,
     };
+    use crate::model::yang_push::identities::Encoding;
+    use crate::model::yang_push::subscription::{UpdateTrigger, YangPushModuleVersion};
     use bytes::Bytes;
     use chrono::{DateTime, Utc};
-    use netcalyx_netconf_proto::yang_push::identities::Encoding;
-    use netcalyx_netconf_proto::yang_push::subscription::{UpdateTrigger, YangPushModuleVersion};
     use serde_json::json;
     use std::collections::HashMap;
 
