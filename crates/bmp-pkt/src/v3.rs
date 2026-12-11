@@ -1,3 +1,4 @@
+// Copyright (C) 2026-present The NetCalyx Authors.
 // Copyright (C) 2022-present The NetGauze Authors.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
@@ -272,6 +273,10 @@ impl RouteMonitoringMessage {
 
     pub const fn update_message(&self) -> &BgpMessage {
         &self.update_message
+    }
+
+    pub fn into_parts(self) -> (PeerHeader, BgpMessage) {
+        (self.peer_header, self.update_message)
     }
 }
 

@@ -136,6 +136,10 @@ impl PathAttribute {
         &self.value
     }
 
+    pub fn into_value(self) -> PathAttributeValue {
+        self.value
+    }
+
     pub const fn optional(&self) -> bool {
         self.optional
     }
@@ -491,6 +495,10 @@ impl As2PathSegment {
     pub const fn as_numbers(&self) -> &Vec<u16> {
         &self.as_numbers
     }
+
+    pub fn into_parts(self) -> (AsPathSegmentType, Vec<u16>) {
+        (self.segment_type, self.as_numbers)
+    }
 }
 
 ///  Each AS path segment is represented by a triple:
@@ -518,6 +526,10 @@ impl As4PathSegment {
     pub const fn as_numbers(&self) -> &Vec<u32> {
         &self.as_numbers
     }
+
+    pub fn into_parts(self) -> (AsPathSegmentType, Vec<u32>) {
+        (self.segment_type, self.as_numbers)
+    }
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -540,6 +552,10 @@ impl As4Path {
 
     pub const fn segments(&self) -> &Vec<As4PathSegment> {
         &self.segments
+    }
+
+    pub fn into_segments(self) -> Vec<As4PathSegment> {
+        self.segments
     }
 }
 
@@ -795,6 +811,10 @@ impl Communities {
     pub const fn communities(&self) -> &Vec<Community> {
         &self.communities
     }
+
+    pub fn into_communities(self) -> Vec<Community> {
+        self.communities
+    }
 }
 
 impl PathAttributeValueProperties for Communities {
@@ -825,6 +845,10 @@ impl ExtendedCommunities {
 
     pub const fn communities(&self) -> &Vec<ExtendedCommunity> {
         &self.communities
+    }
+
+    pub fn into_communities(self) -> Vec<ExtendedCommunity> {
+        self.communities
     }
 }
 
@@ -857,6 +881,10 @@ impl ExtendedCommunitiesIpv6 {
     pub const fn communities(&self) -> &Vec<ExtendedCommunityIpv6> {
         &self.communities
     }
+
+    pub fn into_communities(self) -> Vec<ExtendedCommunityIpv6> {
+        self.communities
+    }
 }
 
 impl PathAttributeValueProperties for ExtendedCommunitiesIpv6 {
@@ -887,6 +915,10 @@ impl LargeCommunities {
 
     pub const fn communities(&self) -> &Vec<LargeCommunity> {
         &self.communities
+    }
+
+    pub fn into_communities(self) -> Vec<LargeCommunity> {
+        self.communities
     }
 }
 
@@ -959,6 +991,10 @@ impl ClusterList {
 
     pub const fn cluster_list(&self) -> &Vec<ClusterId> {
         &self.0
+    }
+
+    pub fn into_cluster_list(self) -> Vec<ClusterId> {
+        self.0
     }
 }
 
@@ -1095,7 +1131,35 @@ pub enum MpReach {
     },
 }
 
+/// `nlri_count` body shared by [`MpReach`] and [`MpUnreach`]: both enums have
+/// the same families, each decoded variant holds an `nlri` vector.
+macro_rules! nlri_count_match {
+    ($self:expr) => {
+        match $self {
+            Self::Ipv4Unicast { nlri, .. } => Some(nlri.len()),
+            Self::Ipv4Multicast { nlri, .. } => Some(nlri.len()),
+            Self::Ipv4NlriMplsLabels { nlri, .. } => Some(nlri.len()),
+            Self::Ipv4MplsVpnUnicast { nlri, .. } => Some(nlri.len()),
+            Self::Ipv6Unicast { nlri, .. } => Some(nlri.len()),
+            Self::Ipv6Multicast { nlri, .. } => Some(nlri.len()),
+            Self::Ipv6NlriMplsLabels { nlri, .. } => Some(nlri.len()),
+            Self::Ipv6MplsVpnUnicast { nlri, .. } => Some(nlri.len()),
+            Self::L2Evpn { nlri, .. } => Some(nlri.len()),
+            Self::RouteTargetMembership { nlri, .. } => Some(nlri.len()),
+            Self::BgpLs { nlri, .. } => Some(nlri.len()),
+            Self::BgpLsVpn { nlri, .. } => Some(nlri.len()),
+            Self::Unknown { .. } => None,
+        }
+    };
+}
+
 impl MpReach {
+    /// Number of NLRI entries, or `None` when the address family is unknown
+    /// and the payload has not been decoded.
+    pub fn nlri_count(&self) -> Option<usize> {
+        nlri_count_match!(self)
+    }
+
     /// [AddressType] of the MP Reach message.
     /// Error with the individual AFI/SAIF values for [MpReach::Unknown] is
     /// returned.
@@ -1248,6 +1312,12 @@ pub enum MpUnreach {
 }
 
 impl MpUnreach {
+    /// Number of NLRI entries, or `None` when the address family is unknown
+    /// and the payload has not been decoded.
+    pub fn nlri_count(&self) -> Option<usize> {
+        nlri_count_match!(self)
+    }
+
     /// [AddressType] of the MP Unreach message.
     /// Error with the individual AFI/SAIF values for [MpUnreach::Unknown] is
     /// returned.
@@ -1447,6 +1517,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mp_nlri_count_distinguishes_entries_from_unknown_bytes() {
+        let address = Ipv4UnicastAddress::new_no_path_id(
+            crate::nlri::Ipv4Unicast::from_net("192.0.2.0/24".parse().unwrap()).unwrap(),
+        );
+        let reach = MpReach::Ipv4Unicast {
+            next_hop: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            next_hop_local: None,
+            nlri: vec![address, address],
+        };
+        let unreach = MpUnreach::Ipv4Unicast {
+            nlri: vec![address],
+        };
+        let empty = MpUnreach::Ipv6Unicast { nlri: vec![] };
+        let unknown_reach = MpReach::Unknown {
+            afi: AddressFamily::AppleTalk,
+            safi: SubsequentAddressFamily::Unicast,
+            value: vec![1, 2, 3],
+        };
+        let unknown_unreach = MpUnreach::Unknown {
+            afi: AddressFamily::AppleTalk,
+            safi: SubsequentAddressFamily::Unicast,
+            nlri: vec![1, 2, 3],
+        };
+
+        assert_eq!(reach.nlri_count(), Some(2));
+        assert_eq!(unreach.nlri_count(), Some(1));
+        assert_eq!(empty.nlri_count(), Some(0));
+        assert_eq!(unknown_reach.nlri_count(), None);
+        assert_eq!(unknown_unreach.nlri_count(), None);
+    }
+
+    #[test]
     fn test_origin() {
         let undefined_code = 255;
         let defined_code = 0;
@@ -1584,6 +1686,24 @@ mod tests {
             safi: SubsequentAddressFamily::Unicast,
             value: vec![],
         };
+
+        for attr in [
+            &ipv4_unicast,
+            &ipv4_multicast,
+            &ipv4_nlri_mpls_labels,
+            &ipv4_mpls_vpn_unicast,
+            &ipv6_unicast,
+            &ipv6_multicast,
+            &ipv6_nlri_mpls_labels,
+            &ipv6_mpls_vpn_unicast,
+            &l2_evpn,
+            &rt,
+            &bgp_ls,
+            &bgp_ls_vpn,
+        ] {
+            assert_eq!(attr.nlri_count(), Some(0));
+        }
+        assert_eq!(unknown.nlri_count(), None);
 
         assert_eq!(ipv4_unicast.address_type(), Ok(AddressType::Ipv4Unicast));
         assert_eq!(
@@ -1743,6 +1863,24 @@ mod tests {
             safi: SubsequentAddressFamily::Unicast,
             nlri: vec![],
         };
+
+        for attr in [
+            &ipv4_unicast,
+            &ipv4_multicast,
+            &ipv4_nlri_mpls_labels,
+            &ipv4_mpls_vpn_unicast,
+            &ipv6_unicast,
+            &ipv6_multicast,
+            &ipv6_nlri_mpls_labels,
+            &ipv6_mpls_vpn_unicast,
+            &l2_evpn,
+            &rt,
+            &bgp_ls,
+            &bgp_ls_vpn,
+        ] {
+            assert_eq!(attr.nlri_count(), Some(0));
+        }
+        assert_eq!(unknown.nlri_count(), None);
 
         assert_eq!(ipv4_unicast.address_type(), Ok(AddressType::Ipv4Unicast));
         assert_eq!(
