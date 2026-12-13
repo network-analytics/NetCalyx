@@ -1158,3 +1158,144 @@ fn test_loc_peer_tlvs_empty_vrf_name() {
     );
     assert!(parsed.is_err());
 }
+
+#[test]
+fn test_bmp_v4_route_monitoring_with_loc_peer_tlvs() -> Result<(), BmpMessageWritingError> {
+    let good_wire = [
+        0x04, 0x00, 0x00, 0x00, 0xaf, 0x00, 0x03, 0x00, 0x00, 0x00, 0xfb, 0xf3, 0x00, 0x00, 0x00,
+        0x4a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x38, 0xc0, 0x00, 0x1f, 0x9c, 0x64, 0x91, 0xa6, 0xda, 0x00,
+        0x0d, 0x51, 0x52, 0x00, 0x03, 0x00, 0x03, 0x00, 0x00, 0x43, 0x31, 0x30, 0x00, 0x05, 0x00,
+        0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x00, 0x08, 0x00, 0x05, 0x00, 0x00, 0x02, 0xc0,
+        0x00, 0x02, 0x01, 0x00, 0x09, 0x00, 0x03, 0x00, 0x00, 0x43, 0x31, 0x30, 0x00, 0x0a, 0x00,
+        0x05, 0x00, 0x00, 0x56, 0x52, 0x46, 0x2d, 0x42, 0x00, 0x0b, 0x00, 0x0c, 0x00, 0x00, 0x05,
+        0x56, 0x52, 0x46, 0x2d, 0x42, 0x05, 0x56, 0x52, 0x46, 0x2d, 0x41, 0x00, 0x04, 0x00, 0x35,
+        0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0x00, 0x35, 0x02, 0x00, 0x00, 0x00, 0x16, 0x40, 0x01, 0x01, 0x00, 0x50,
+        0x02, 0x00, 0x00, 0x40, 0x03, 0x04, 0x00, 0x00, 0x00, 0x00, 0x80, 0x04, 0x04, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x01, 0x01, 0x01,
+    ];
+
+    let good = BmpMessage::V4(BmpMessageValue::RouteMonitoring(
+        RouteMonitoringMessage::build(
+            PeerHeader::new(
+                BmpPeerType::LocRibInstancePeer { filtered: false },
+                Some(RouteDistinguisher::As2Administrator {
+                    asn2: 64499,
+                    number: 74,
+                }),
+                None,
+                65592,
+                Ipv4Addr::new(192, 0, 31, 156),
+                Some(Utc.timestamp_opt(1687267034, 872786000).unwrap()),
+            ),
+            BgpMessage::Update(BgpUpdateMessage::new(
+                vec![],
+                vec![
+                    PathAttribute::from(
+                        false,
+                        true,
+                        false,
+                        false,
+                        PathAttributeValue::Origin(Origin::IGP),
+                    )
+                    .unwrap(),
+                    PathAttribute::from(
+                        false,
+                        true,
+                        false,
+                        true,
+                        PathAttributeValue::AsPath(AsPath::As4PathSegments(vec![])),
+                    )
+                    .unwrap(),
+                    PathAttribute::from(
+                        false,
+                        true,
+                        false,
+                        false,
+                        PathAttributeValue::NextHop(NextHop::new(
+                            Ipv4Addr::from_str("0.0.0.0").unwrap(),
+                        )),
+                    )
+                    .unwrap(),
+                    PathAttribute::from(
+                        true,
+                        false,
+                        false,
+                        false,
+                        PathAttributeValue::MultiExitDiscriminator(MultiExitDiscriminator::new(0)),
+                    )
+                    .unwrap(),
+                ],
+                vec![
+                    Ipv4UnicastAddress::new(
+                        None,
+                        Ipv4Unicast::from_net(Ipv4Net::from_str("0.0.0.0/0").unwrap()).unwrap(),
+                    ),
+                    Ipv4UnicastAddress::new(
+                        None,
+                        Ipv4Unicast::from_net(Ipv4Net::from_str("0.0.0.0/0").unwrap()).unwrap(),
+                    ),
+                    Ipv4UnicastAddress::new(
+                        None,
+                        Ipv4Unicast::from_net(Ipv4Net::from_str("0.0.0.0/0").unwrap()).unwrap(),
+                    ),
+                    Ipv4UnicastAddress::new(
+                        None,
+                        Ipv4Unicast::from_net(Ipv4Net::from_str("0.0.0.0/0").unwrap()).unwrap(),
+                    ),
+                    Ipv4UnicastAddress::new(
+                        None,
+                        Ipv4Unicast::from_net(Ipv4Net::from_str("1.1.1.0/24").unwrap()).unwrap(),
+                    ),
+                ],
+            )),
+            vec![
+                RouteMonitoringTlv::build(
+                    RouteMonitoringTlvIndex::Message,
+                    RouteMonitoringTlvValue::VrfTableName("C10".to_string()),
+                )
+                .unwrap(),
+                RouteMonitoringTlv::build(
+                    RouteMonitoringTlvIndex::Message,
+                    RouteMonitoringTlvValue::PathMarking(PathMarking::new(
+                        PathStatus::BEST | PathStatus::PRIMARY,
+                        None,
+                    )),
+                )
+                .unwrap(),
+                RouteMonitoringTlv::build(
+                    RouteMonitoringTlvIndex::Message,
+                    RouteMonitoringTlvValue::RxPeerAddress(RxPeerAddress::Ipv4(Ipv4Addr::new(
+                        192, 0, 2, 1,
+                    ))),
+                )
+                .unwrap(),
+                RouteMonitoringTlv::build(
+                    RouteMonitoringTlvIndex::Message,
+                    RouteMonitoringTlvValue::OriginVrf("C10".to_string()),
+                )
+                .unwrap(),
+                RouteMonitoringTlv::build(
+                    RouteMonitoringTlvIndex::Message,
+                    RouteMonitoringTlvValue::PreviousVrf("VRF-B".to_string()),
+                )
+                .unwrap(),
+                RouteMonitoringTlv::build(
+                    RouteMonitoringTlvIndex::Message,
+                    RouteMonitoringTlvValue::PreviousVrfSequence(vec![
+                        "VRF-B".to_string(),
+                        "VRF-A".to_string(),
+                    ]),
+                )
+                .unwrap(),
+            ],
+        )
+        .unwrap(),
+    ));
+
+    test_parsed_completely_with_one_input(&good_wire, &mut Default::default(), &good);
+    test_write(&good, &good_wire)?;
+
+    Ok(())
+}
