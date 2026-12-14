@@ -259,6 +259,8 @@ pub enum RouteMonitoringTlvError {
     BadBgpMessageType(BgpMessageType),
     VrfTableNameStringIsTooLong(usize),
     VrfTableNameStringIsEmpty,
+    /// The TLV value does not fit the 16-bit TLV length field.
+    ValueTooLong(usize),
 }
 
 impl RouteMonitoringTlv {
@@ -297,6 +299,26 @@ impl RouteMonitoringTlv {
                     return Err(RouteMonitoringTlvError::VrfTableNameStringIsTooLong(
                         name.len(),
                     ));
+                }
+                let total: usize = names.iter().map(|x| 1 + x.len()).sum();
+                if total > usize::from(u16::MAX) {
+                    return Err(RouteMonitoringTlvError::ValueTooLong(total));
+                }
+            }
+            RouteMonitoringTlvValue::RxPeerAddress(addr) => {
+                let len = 1 + match addr {
+                    RxPeerAddress::SelfOriginated => 0,
+                    RxPeerAddress::Ipv4(_) => 4,
+                    RxPeerAddress::Ipv6(_) => 16,
+                    RxPeerAddress::Ipv6WithInterfaceId { interface_id, .. } => {
+                        16 + interface_id.len()
+                    }
+                    RxPeerAddress::Ipv6WithInterfaceName { interface_name, .. } => {
+                        16 + interface_name.len()
+                    }
+                };
+                if len > usize::from(u16::MAX) {
+                    return Err(RouteMonitoringTlvError::ValueTooLong(len));
                 }
             }
             RouteMonitoringTlvValue::BgpUpdate(update_pdu)

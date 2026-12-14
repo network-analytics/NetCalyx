@@ -1299,3 +1299,37 @@ fn test_bmp_v4_route_monitoring_with_loc_peer_tlvs() -> Result<(), BmpMessageWri
 
     Ok(())
 }
+
+#[test]
+fn test_loc_peer_tlvs_value_too_long() {
+    let name = "a".repeat(255);
+
+    // 255 names of 255 bytes + 255 length octets = 65280 bytes: fits
+    let fits = RouteMonitoringTlvValue::PreviousVrfSequence(vec![name.clone(); 255]);
+    assert!(RouteMonitoringTlv::build(RouteMonitoringTlvIndex::Message, fits).is_ok());
+
+    // 256 names: 65536 bytes, one more than the 16-bit length can carry
+    let too_long = RouteMonitoringTlvValue::PreviousVrfSequence(vec![name; 256]);
+    assert_eq!(
+        RouteMonitoringTlv::build(RouteMonitoringTlvIndex::Message, too_long).err(),
+        Some(RouteMonitoringTlvError::ValueTooLong(65536))
+    );
+
+    let address = std::net::Ipv6Addr::LOCALHOST;
+    // address type (1) + address (16) + 65518 = 65535 bytes: fits
+    let fits = RouteMonitoringTlvValue::RxPeerAddress(RxPeerAddress::Ipv6WithInterfaceId {
+        address,
+        interface_id: vec![0; 65518],
+    });
+    assert!(RouteMonitoringTlv::build(RouteMonitoringTlvIndex::Message, fits).is_ok());
+
+    // one byte more
+    let too_long = RouteMonitoringTlvValue::RxPeerAddress(RxPeerAddress::Ipv6WithInterfaceId {
+        address,
+        interface_id: vec![0; 65519],
+    });
+    assert_eq!(
+        RouteMonitoringTlv::build(RouteMonitoringTlvIndex::Message, too_long).err(),
+        Some(RouteMonitoringTlvError::ValueTooLong(65536))
+    );
+}
