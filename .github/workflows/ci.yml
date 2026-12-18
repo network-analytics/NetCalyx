@@ -293,10 +293,83 @@ jobs:
         with:
           fetch-depth: 0 # shadow-rs embeds tag and commit information
           persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
       - name: Build netcalyx-collector image
-        run: docker build -f crates/collector/Dockerfile -t netcalyx-collector .
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: crates/collector/Dockerfile
+          tags: netcalyx-collector
+          load: true
+          cache-from: type=gha,scope=collector-image
+          cache-to: type=gha,scope=collector-image,mode=max
       - name: Smoke-test netcalyx-collector image
         run: docker run --rm --network none netcalyx-collector --version
+      - name: Save netcalyx-collector image for the e2e tests
+        run: docker save netcalyx-collector | gzip > "$RUNNER_TEMP/netcalyx-collector.tar.gz"
+      - name: Upload netcalyx-collector image
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-collector-image
+          path: ${{ runner.temp }}/netcalyx-collector.tar.gz
+          retention-days: 1
+          compression-level: 0
+
+  # Discover the e2e scenarios so that each one runs as its own job
+  e2e-scenarios:
+    runs-on: ubuntu-24.04
+    name: Discover e2e scenarios
+    outputs:
+      scenarios: ${{ steps.discover.outputs.scenarios }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Discover scenarios
+        id: discover
+        shell: bash
+        run: |
+          scenarios=$(find crates/collector/e2e-tests/scenarios -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort | jq -Rnc '[inputs]')
+          [[ "$scenarios" != '[]' ]] || { echo "No e2e scenarios found" >&2; exit 1; }
+          echo "scenarios=$scenarios" >> "$GITHUB_OUTPUT"
+
+  # Run the collector end-to-end scenarios against the collector image built above
+  e2e-tests-collector:
+    runs-on: ubuntu-24.04
+    name: e2e test / ${{ matrix.scenario }}
+    needs: [ build-collector-docker, e2e-scenarios ]
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: ${{ fromJSON(needs.e2e-scenarios.outputs.scenarios) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libcurl4-openssl-dev yq
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Download netcalyx-collector image
+        uses: actions/download-artifact@v8
+        with:
+          name: e2e-collector-image
+          path: ${{ runner.temp }}
+      - name: Load netcalyx-collector image
+        run: docker load -i "$RUNNER_TEMP/netcalyx-collector.tar.gz"
+      - name: Run scenario
+        run: bash crates/collector/e2e-tests/common/run_scenario.sh "crates/collector/e2e-tests/scenarios/${{ matrix.scenario }}"
+      - name: Upload e2e logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-logs-${{ matrix.scenario }}
+          path: crates/collector/e2e-tests/logs/
+          retention-days: 7
+          if-no-files-found: ignore
 
   # Build RPM packages for different distributions
   build-collector-rpm:
