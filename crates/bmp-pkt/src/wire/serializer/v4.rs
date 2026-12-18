@@ -1,3 +1,4 @@
+// Copyright (C) 2026-present The NetCalyx Authors.
 // Copyright (C) 2022-present The NetGauze Authors.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
@@ -15,7 +16,7 @@
 
 use crate::v4::{
     BmpMessageValue, PeerDownNotificationMessage, PeerDownTlv, RouteMonitoringMessage,
-    RouteMonitoringTlv, RouteMonitoringTlvValue,
+    RouteMonitoringTlv, RouteMonitoringTlvValue, RxPeerAddress,
 };
 use crate::wire::serializer::v3::{
     InitiationInformationWritingError, InitiationMessageWritingError,
@@ -199,7 +200,7 @@ impl WritablePdu<RouteMonitoringTlvWritingError> for RouteMonitoringTlv {
             self.get_type().either(|x| x as u16, identity),
             (self.len() - 2) as u16,
         )?;
-        writer.write_u16::<NetworkEndian>(self.index())?;
+        writer.write_u16::<NetworkEndian>(u16::from(self.index()))?;
         self.value().write(writer)?;
         Ok(())
     }
@@ -226,6 +227,24 @@ impl WritablePdu<RouteMonitoringTlvValueWritingError> for RouteMonitoringTlvValu
             RouteMonitoringTlvValue::PathMarking(path_marking) => {
                 4 + path_marking.reason_code().map(|_| 2).unwrap_or(0)
             }
+            RouteMonitoringTlvValue::RxPeerAddress(addr) => {
+                1 + match addr {
+                    RxPeerAddress::SelfOriginated => 0,
+                    RxPeerAddress::Ipv4(_) => 4,
+                    RxPeerAddress::Ipv6(_) => 16,
+                    RxPeerAddress::Ipv6WithInterfaceId { interface_id, .. } => {
+                        16 + interface_id.len()
+                    }
+                    RxPeerAddress::Ipv6WithInterfaceName { interface_name, .. } => {
+                        16 + interface_name.len()
+                    }
+                }
+            }
+            RouteMonitoringTlvValue::OriginVrf(str) => str.len(),
+            RouteMonitoringTlvValue::PreviousVrf(str) => str.len(),
+            RouteMonitoringTlvValue::PreviousVrfSequence(names) => {
+                names.iter().map(|x| 1 + x.len()).sum::<usize>()
+            }
         }
     }
 
@@ -238,7 +257,7 @@ impl WritablePdu<RouteMonitoringTlvValueWritingError> for RouteMonitoringTlvValu
             RouteMonitoringTlvValue::VrfTableName(str) => writer.write_all(str.as_bytes())?,
             RouteMonitoringTlvValue::GroupTlv(values) => {
                 for value in values {
-                    writer.write_u16::<NetworkEndian>(*value)?
+                    writer.write_u16::<NetworkEndian>(value.get())?
                 }
             }
             RouteMonitoringTlvValue::StatelessParsing(capability) => capability.write(writer)?,
@@ -247,6 +266,37 @@ impl WritablePdu<RouteMonitoringTlvValueWritingError> for RouteMonitoringTlvValu
                 writer.write_u32::<NetworkEndian>((*path_marking.path_status()).bits())?;
                 if let Some(reason_code) = path_marking.reason_code() {
                     writer.write_u16::<NetworkEndian>(reason_code)?
+                }
+            }
+            RouteMonitoringTlvValue::RxPeerAddress(addr) => {
+                writer.write_u8(addr.address_type())?;
+                match addr {
+                    RxPeerAddress::SelfOriginated => {}
+                    RxPeerAddress::Ipv4(ip) => writer.write_all(&ip.octets())?,
+                    RxPeerAddress::Ipv6(ip) => writer.write_all(&ip.octets())?,
+                    RxPeerAddress::Ipv6WithInterfaceId {
+                        address,
+                        interface_id,
+                    } => {
+                        writer.write_all(&address.octets())?;
+                        writer.write_all(interface_id)?;
+                    }
+                    RxPeerAddress::Ipv6WithInterfaceName {
+                        address,
+                        interface_name,
+                    } => {
+                        writer.write_all(&address.octets())?;
+                        writer.write_all(interface_name.as_bytes())?;
+                    }
+                }
+            }
+            RouteMonitoringTlvValue::OriginVrf(str) | RouteMonitoringTlvValue::PreviousVrf(str) => {
+                writer.write_all(str.as_bytes())?
+            }
+            RouteMonitoringTlvValue::PreviousVrfSequence(names) => {
+                for name in names {
+                    writer.write_u8(name.len() as u8)?;
+                    writer.write_all(name.as_bytes())?;
                 }
             }
         }

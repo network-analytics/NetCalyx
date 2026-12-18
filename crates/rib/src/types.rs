@@ -16,7 +16,9 @@
 //! RIB vocabulary: table addressing, AFI-SAFI identity and the per-route
 //! "extra" payloads for labeled families.
 
-use std::net::Ipv6Addr;
+use std::fmt;
+use std::net::{AddrParseError, IpAddr, Ipv6Addr};
+use std::str::FromStr;
 
 use netcalyx_bgp_pkt::nlri::{MplsLabel, RouteDistinguisher};
 use netcalyx_bmp_pkt::{PeerHeader, PeerKey};
@@ -127,6 +129,32 @@ impl From<AddressType> for AfiSafiType {
                 addr_type.subsequent_address_family(),
             ),
         }
+    }
+}
+
+/// Identifies a monitored router in a `RibStore`: the IP address its BMP
+/// session comes from. Distinct from peer addresses, which are carried by
+/// `PeerKey`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RouterId(IpAddr);
+
+impl From<IpAddr> for RouterId {
+    fn from(addr: IpAddr) -> Self {
+        Self(addr)
+    }
+}
+
+impl FromStr for RouterId {
+    type Err = AddrParseError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        s.parse().map(Self)
+    }
+}
+
+impl fmt::Display for RouterId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
     }
 }
 

@@ -16,6 +16,8 @@
 
 //! Representations for BGP Update message
 
+use std::net::Ipv4Addr;
+
 use crate::nlri::Ipv4UnicastAddress;
 use netcalyx_iana::address_family::AddressType;
 use serde::{Deserialize, Serialize};
@@ -71,6 +73,26 @@ impl BgpUpdateMessage {
     #[inline]
     pub const fn nlri(&self) -> &Vec<Ipv4UnicastAddress> {
         &self.nlri
+    }
+
+    /// Next hop of the NEXT_HOP attribute (IPv4 only), if present.
+    pub fn next_hop_v4(&self) -> Option<Ipv4Addr> {
+        self.path_attributes
+            .iter()
+            .find_map(|attr| match attr.value() {
+                PathAttributeValue::NextHop(nh) => Some(nh.next_hop()),
+                _ => None,
+            })
+    }
+
+    pub fn into_parts(
+        self,
+    ) -> (
+        Vec<Ipv4UnicastAddress>,
+        Vec<PathAttribute>,
+        Vec<Ipv4UnicastAddress>,
+    ) {
+        (self.withdrawn_routes, self.path_attributes, self.nlri)
     }
 
     /// Return address family of End-Of-RIB (EoR) messages or `None` if the

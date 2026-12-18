@@ -49,7 +49,8 @@ use netcalyx_bgp_pkt::wire::deserializer::{
 use netcalyx_iana::address_family::AddressType;
 use netcalyx_parse_utils::Span;
 use netcalyx_parse_utils::test_helpers::{
-    test_parse_error_with_one_input, test_parsed_completely_with_one_input, test_write,
+    test_parse_error, test_parse_error_with_one_input, test_parsed_completely,
+    test_parsed_completely_with_one_input, test_write,
 };
 use nom::error::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -64,7 +65,7 @@ fn test_bmp_v4_route_monitoring() -> Result<(), BmpMessageWritingError> {
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00,
         0x02, 0x34, 0x00, 0x01, 0x00, 0x00, 0xc0, 0x00, 0x02, 0x34, 0x64, 0x91, 0xa6, 0xa2, 0x00,
         0x0d, 0x51, 0x52, 0x00, 0x03, 0x00, 0x06, 0x00, 0x00, 0x67, 0x6c, 0x6f, 0x62, 0x61, 0x6c,
-        0x00, 0x09, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x00, 0x04, 0x00, 0x32, 0x00,
+        0x00, 0x64, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x00, 0x04, 0x00, 0x32, 0x00,
         0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
         0xff, 0xff, 0x00, 0x32, 0x02, 0x00, 0x00, 0x00, 0x16, 0x40, 0x01, 0x01, 0x00, 0x50, 0x02,
         0x00, 0x0e, 0x02, 0x03, 0x00, 0x01, 0x00, 0x38, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00,
@@ -120,14 +121,14 @@ fn test_bmp_v4_route_monitoring() -> Result<(), BmpMessageWritingError> {
             )),
             vec![
                 RouteMonitoringTlv::build(
-                    0,
+                    RouteMonitoringTlvIndex::Message,
                     RouteMonitoringTlvValue::VrfTableName("global".to_string()),
                 )
                 .unwrap(),
                 RouteMonitoringTlv::build(
-                    0,
+                    RouteMonitoringTlvIndex::Message,
                     RouteMonitoringTlvValue::Unknown {
-                        code: 9,
+                        code: 100,
                         value: vec![0x00, 0x00, 0x00, 0x0a],
                     },
                 )
@@ -151,7 +152,7 @@ fn test_bmp_v4_route_monitoring_with_groups() -> Result<(), BmpMessageWritingErr
         0x02, 0x34, 0x00, 0x01, 0x00, 0x00, 0xc0, 0x00, 0x02, 0x34, 0x64, 0x91, 0xa6, 0xa2, 0x00,
         0x0d, 0x51, 0x52, 0x00, 0x02, 0x00, 0x08, 0x84, 0x00, 0x00, 0x01, 0x00, 0x02, 0x00, 0x03,
         0x00, 0x04, 0x00, 0x03, 0x00, 0x06, 0x00, 0x00, 0x67, 0x6c, 0x6f, 0x62, 0x61, 0x6c, 0x00,
-        0x09, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x00, 0x04, 0x00, 0x32, 0x00, 0x00,
+        0x64, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x00, 0x04, 0x00, 0x32, 0x00, 0x00,
         0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
         0xff, 0x00, 0x32, 0x02, 0x00, 0x00, 0x00, 0x16, 0x40, 0x01, 0x01, 0x00, 0x50, 0x02, 0x00,
         0x0e, 0x02, 0x03, 0x00, 0x01, 0x00, 0x38, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x13,
@@ -207,19 +208,23 @@ fn test_bmp_v4_route_monitoring_with_groups() -> Result<(), BmpMessageWritingErr
             )),
             vec![
                 RouteMonitoringTlv::build(
-                    BMPV4_TLV_GROUP_GBIT + 1024,
-                    RouteMonitoringTlvValue::GroupTlv(vec![1, 2, 3, 4]),
+                    RouteMonitoringTlvIndex::Group(GroupIndex::new(1024).unwrap()),
+                    RouteMonitoringTlvValue::GroupTlv(
+                        [1, 2, 3, 4]
+                            .map(|position| NlriIndex::new(position).unwrap())
+                            .to_vec(),
+                    ),
                 )
                 .unwrap(),
                 RouteMonitoringTlv::build(
-                    0,
+                    RouteMonitoringTlvIndex::Message,
                     RouteMonitoringTlvValue::VrfTableName("global".to_string()),
                 )
                 .unwrap(),
                 RouteMonitoringTlv::build(
-                    0,
+                    RouteMonitoringTlvIndex::Message,
                     RouteMonitoringTlvValue::Unknown {
-                        code: 9,
+                        code: 100,
                         value: vec![0x00, 0x00, 0x00, 0x0a],
                     },
                 )
@@ -294,7 +299,7 @@ fn test_bmp_v4_route_monitoring_with_stateless_parsing() -> Result<(), BmpMessag
             )),
             vec![
                 RouteMonitoringTlv::build(
-                    0,
+                    RouteMonitoringTlvIndex::Message,
                     RouteMonitoringTlvValue::StatelessParsing(BgpCapability::AddPath(
                         AddPathCapability::new(vec![AddPathAddressFamily::new(
                             AddressType::Ipv4Unicast,
@@ -362,9 +367,11 @@ fn test_bmp_v4_stateless_multiple_labels_uses_current_direction() {
         ])
         .unwrap(),
     );
-    let stateless_parsing =
-        RouteMonitoringTlv::build(0, RouteMonitoringTlvValue::StatelessParsing(capability))
-            .unwrap();
+    let stateless_parsing = RouteMonitoringTlv::build(
+        RouteMonitoringTlvIndex::Message,
+        RouteMonitoringTlvValue::StatelessParsing(capability),
+    )
+    .unwrap();
     let message = BmpMessage::V4(BmpMessageValue::RouteMonitoring(
         RouteMonitoringMessage::build(peer_header, update, vec![stateless_parsing]).unwrap(),
     ));
@@ -633,12 +640,12 @@ fn test_bmp_v4_path_marking() -> Result<(), BmpMessageWritingError> {
             )),
             vec![
                 RouteMonitoringTlv::build(
-                    0,
+                    RouteMonitoringTlvIndex::Message,
                     RouteMonitoringTlvValue::VrfTableName("C10".to_string()),
                 )
                 .unwrap(),
                 RouteMonitoringTlv::build(
-                    0,
+                    RouteMonitoringTlvIndex::Message,
                     RouteMonitoringTlvValue::PathMarking(PathMarking::new(
                         PathStatus::BEST | PathStatus::PRIMARY,
                         None,
@@ -760,12 +767,12 @@ fn test_bmp_v4_path_marking_invalid_with_reason() -> Result<(), BmpMessageWritin
             )),
             vec![
                 RouteMonitoringTlv::build(
-                    0,
+                    RouteMonitoringTlvIndex::Message,
                     RouteMonitoringTlvValue::VrfTableName("C10".to_string()),
                 )
                 .unwrap(),
                 RouteMonitoringTlv::build(
-                    0,
+                    RouteMonitoringTlvIndex::Message,
                     RouteMonitoringTlvValue::PathMarking(PathMarking::new(
                         PathStatus::INVALID,
                         Some(WellKnownPathMarkingReasonCode::InvalidAsLoop.into()),
@@ -959,4 +966,370 @@ fn test_bmp_experimental() -> Result<(), BmpMessageWritingError> {
     test_write(&good_254, &good_254_wire)?;
 
     Ok(())
+}
+
+#[test]
+fn test_rx_peer_address_parsing() {
+    let ipv6 = std::net::Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 1);
+    let ipv6_bytes = ipv6.octets().to_vec();
+
+    let cases: Vec<(Vec<u8>, RxPeerAddress)> = vec![
+        (vec![0x01], RxPeerAddress::SelfOriginated),
+        (
+            vec![0x02, 192, 0, 2, 1],
+            RxPeerAddress::Ipv4(Ipv4Addr::new(192, 0, 2, 1)),
+        ),
+        (
+            [vec![0x03], ipv6_bytes.clone()].concat(),
+            RxPeerAddress::Ipv6(ipv6),
+        ),
+        (
+            [vec![0x04], ipv6_bytes.clone(), vec![0x00, 0x00, 0x00, 0x02]].concat(),
+            RxPeerAddress::Ipv6WithInterfaceId {
+                address: ipv6,
+                interface_id: vec![0x00, 0x00, 0x00, 0x02],
+            },
+        ),
+        (
+            [vec![0x05], ipv6_bytes.clone(), b"eth0".to_vec()].concat(),
+            RxPeerAddress::Ipv6WithInterfaceName {
+                address: ipv6,
+                interface_name: "eth0".to_string(),
+            },
+        ),
+    ];
+
+    for (wire, expected) in &cases {
+        test_parsed_completely::<RxPeerAddress, LocatedRxPeerAddressParsingError<'_>>(
+            wire, expected,
+        );
+    }
+}
+
+/// Span positioned right after the 1-byte Address Type, which is where
+/// the parser reports its errors
+fn span_after_address_type(wire: &[u8]) -> Span<'_> {
+    let (rest, _) =
+        nom::number::complete::be_u8::<_, nom::error::Error<Span<'_>>>(Span::new(wire)).unwrap();
+    rest
+}
+
+#[test]
+fn test_rx_peer_address_parsing_errors() {
+    // Address type 0 (reserved) and 6 (undefined) must be rejected
+    for address_type in [0x00u8, 0x06] {
+        let wire = [address_type];
+        let expected = LocatedRxPeerAddressParsingError::new(
+            span_after_address_type(&wire),
+            RxPeerAddressParsingError::UndefinedAddressType(address_type),
+        );
+        test_parse_error::<RxPeerAddress, LocatedRxPeerAddressParsingError<'_>>(&wire, &expected);
+    }
+
+    // IPv4 address with only 3 bytes instead of 4
+    let wire = [0x02, 192, 0, 2];
+    let expected = LocatedRxPeerAddressParsingError::new(
+        span_after_address_type(&wire),
+        RxPeerAddressParsingError::BadLength {
+            address_type: 2,
+            length: 3,
+        },
+    );
+    test_parse_error::<RxPeerAddress, LocatedRxPeerAddressParsingError<'_>>(&wire, &expected);
+}
+
+#[test]
+fn test_loc_peer_tlvs() -> Result<(), crate::wire::serializer::v4::RouteMonitoringTlvWritingError> {
+    // Layout: type (2) | length (2, excludes index) | index (2) | value
+    let cases: Vec<(Vec<u8>, RouteMonitoringTlv)> = vec![
+        (
+            vec![0x00, 0x08, 0x00, 0x05, 0x00, 0x00, 0x02, 192, 0, 2, 1],
+            RouteMonitoringTlv::build(
+                RouteMonitoringTlvIndex::Message,
+                RouteMonitoringTlvValue::RxPeerAddress(RxPeerAddress::Ipv4(Ipv4Addr::new(
+                    192, 0, 2, 1,
+                ))),
+            )
+            .unwrap(),
+        ),
+        (
+            vec![0x00, 0x09, 0x00, 0x03, 0x00, 0x00, b'C', b'1', b'0'],
+            RouteMonitoringTlv::build(
+                RouteMonitoringTlvIndex::Message,
+                RouteMonitoringTlvValue::OriginVrf("C10".to_string()),
+            )
+            .unwrap(),
+        ),
+        (
+            vec![0x00, 0x0a, 0x00, 0x01, 0x00, 0x00, b'A'],
+            RouteMonitoringTlv::build(
+                RouteMonitoringTlvIndex::Message,
+                RouteMonitoringTlvValue::PreviousVrf("A".to_string()),
+            )
+            .unwrap(),
+        ),
+        (
+            vec![0x00, 0x0b, 0x00, 0x04, 0x00, 0x00, 0x01, b'B', 0x01, b'A'],
+            RouteMonitoringTlv::build(
+                RouteMonitoringTlvIndex::Message,
+                RouteMonitoringTlvValue::PreviousVrfSequence(vec![
+                    "B".to_string(),
+                    "A".to_string(),
+                ]),
+            )
+            .unwrap(),
+        ),
+    ];
+
+    for (wire, expected) in &cases {
+        netcalyx_parse_utils::test_helpers::test_parsed_completely_with_three_inputs::<
+            RouteMonitoringTlv,
+            &mut BgpParsingContext,
+            netcalyx_bgp_pkt::wire::deserializer::MessageDirection,
+            bool,
+            LocatedRouteMonitoringTlvParsingError<'_>,
+        >(
+            wire,
+            &mut BgpParsingContext::default(),
+            netcalyx_bgp_pkt::wire::deserializer::MessageDirection::Inbound,
+            false,
+            expected,
+        );
+        test_write(expected, wire)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn test_loc_peer_tlvs_bad_data() {
+    use netcalyx_parse_utils::ReadablePduWithThreeInputs;
+
+    let bad_wires: Vec<Vec<u8>> = vec![
+        // Origin VRF with invalid UTF-8
+        vec![0x00, 0x09, 0x00, 0x01, 0x00, 0x00, 0xff],
+        // Previous VRF Sequence: entry says 5 bytes but only 2 are left
+        vec![0x00, 0x0b, 0x00, 0x03, 0x00, 0x00, 0x05, b'B', b'A'],
+    ];
+
+    for wire in &bad_wires {
+        let mut ctx = BgpParsingContext::default();
+        let parsed: nom::IResult<
+            Span<'_>,
+            RouteMonitoringTlv,
+            LocatedRouteMonitoringTlvParsingError<'_>,
+        > = RouteMonitoringTlv::from_wire(
+            Span::new(wire),
+            &mut ctx,
+            netcalyx_bgp_pkt::wire::deserializer::MessageDirection::Inbound,
+            false,
+        );
+        assert!(parsed.is_err(), "bad wire was accepted: {wire:?}");
+    }
+}
+
+#[test]
+fn test_loc_peer_tlvs_empty_vrf_name() {
+    use netcalyx_parse_utils::ReadablePduWithThreeInputs;
+
+    let values = vec![
+        RouteMonitoringTlvValue::OriginVrf(String::new()),
+        RouteMonitoringTlvValue::PreviousVrf(String::new()),
+        RouteMonitoringTlvValue::PreviousVrfSequence(vec!["A".to_string(), String::new()]),
+    ];
+    for value in values {
+        assert_eq!(
+            RouteMonitoringTlv::build(RouteMonitoringTlvIndex::Message, value),
+            Err(RouteMonitoringTlvError::VrfTableNameStringIsEmpty)
+        );
+    }
+
+    // Same thing coming from the wire: Origin VRF with a zero-length name
+    let wire = [0x00, 0x09, 0x00, 0x00, 0x00, 0x00];
+    let mut ctx = BgpParsingContext::default();
+    let parsed: nom::IResult<
+        Span<'_>,
+        RouteMonitoringTlv,
+        LocatedRouteMonitoringTlvParsingError<'_>,
+    > = RouteMonitoringTlv::from_wire(
+        Span::new(&wire),
+        &mut ctx,
+        netcalyx_bgp_pkt::wire::deserializer::MessageDirection::Inbound,
+        false,
+    );
+    assert!(parsed.is_err());
+}
+
+#[test]
+fn test_bmp_v4_route_monitoring_with_loc_peer_tlvs() -> Result<(), BmpMessageWritingError> {
+    let good_wire = [
+        0x04, 0x00, 0x00, 0x00, 0xaf, 0x00, 0x03, 0x00, 0x00, 0x00, 0xfb, 0xf3, 0x00, 0x00, 0x00,
+        0x4a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x38, 0xc0, 0x00, 0x1f, 0x9c, 0x64, 0x91, 0xa6, 0xda, 0x00,
+        0x0d, 0x51, 0x52, 0x00, 0x03, 0x00, 0x03, 0x00, 0x00, 0x43, 0x31, 0x30, 0x00, 0x05, 0x00,
+        0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x00, 0x08, 0x00, 0x05, 0x00, 0x00, 0x02, 0xc0,
+        0x00, 0x02, 0x01, 0x00, 0x09, 0x00, 0x03, 0x00, 0x00, 0x43, 0x31, 0x30, 0x00, 0x0a, 0x00,
+        0x05, 0x00, 0x00, 0x56, 0x52, 0x46, 0x2d, 0x42, 0x00, 0x0b, 0x00, 0x0c, 0x00, 0x00, 0x05,
+        0x56, 0x52, 0x46, 0x2d, 0x42, 0x05, 0x56, 0x52, 0x46, 0x2d, 0x41, 0x00, 0x04, 0x00, 0x35,
+        0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0x00, 0x35, 0x02, 0x00, 0x00, 0x00, 0x16, 0x40, 0x01, 0x01, 0x00, 0x50,
+        0x02, 0x00, 0x00, 0x40, 0x03, 0x04, 0x00, 0x00, 0x00, 0x00, 0x80, 0x04, 0x04, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x01, 0x01, 0x01,
+    ];
+
+    let good = BmpMessage::V4(BmpMessageValue::RouteMonitoring(
+        RouteMonitoringMessage::build(
+            PeerHeader::new(
+                BmpPeerType::LocRibInstancePeer { filtered: false },
+                Some(RouteDistinguisher::As2Administrator {
+                    asn2: 64499,
+                    number: 74,
+                }),
+                None,
+                65592,
+                Ipv4Addr::new(192, 0, 31, 156),
+                Some(Utc.timestamp_opt(1687267034, 872786000).unwrap()),
+            ),
+            BgpMessage::Update(BgpUpdateMessage::new(
+                vec![],
+                vec![
+                    PathAttribute::from(
+                        false,
+                        true,
+                        false,
+                        false,
+                        PathAttributeValue::Origin(Origin::IGP),
+                    )
+                    .unwrap(),
+                    PathAttribute::from(
+                        false,
+                        true,
+                        false,
+                        true,
+                        PathAttributeValue::AsPath(AsPath::As4PathSegments(vec![])),
+                    )
+                    .unwrap(),
+                    PathAttribute::from(
+                        false,
+                        true,
+                        false,
+                        false,
+                        PathAttributeValue::NextHop(NextHop::new(
+                            Ipv4Addr::from_str("0.0.0.0").unwrap(),
+                        )),
+                    )
+                    .unwrap(),
+                    PathAttribute::from(
+                        true,
+                        false,
+                        false,
+                        false,
+                        PathAttributeValue::MultiExitDiscriminator(MultiExitDiscriminator::new(0)),
+                    )
+                    .unwrap(),
+                ],
+                vec![
+                    Ipv4UnicastAddress::new(
+                        None,
+                        Ipv4Unicast::from_net(Ipv4Net::from_str("0.0.0.0/0").unwrap()).unwrap(),
+                    ),
+                    Ipv4UnicastAddress::new(
+                        None,
+                        Ipv4Unicast::from_net(Ipv4Net::from_str("0.0.0.0/0").unwrap()).unwrap(),
+                    ),
+                    Ipv4UnicastAddress::new(
+                        None,
+                        Ipv4Unicast::from_net(Ipv4Net::from_str("0.0.0.0/0").unwrap()).unwrap(),
+                    ),
+                    Ipv4UnicastAddress::new(
+                        None,
+                        Ipv4Unicast::from_net(Ipv4Net::from_str("0.0.0.0/0").unwrap()).unwrap(),
+                    ),
+                    Ipv4UnicastAddress::new(
+                        None,
+                        Ipv4Unicast::from_net(Ipv4Net::from_str("1.1.1.0/24").unwrap()).unwrap(),
+                    ),
+                ],
+            )),
+            vec![
+                RouteMonitoringTlv::build(
+                    RouteMonitoringTlvIndex::Message,
+                    RouteMonitoringTlvValue::VrfTableName("C10".to_string()),
+                )
+                .unwrap(),
+                RouteMonitoringTlv::build(
+                    RouteMonitoringTlvIndex::Message,
+                    RouteMonitoringTlvValue::PathMarking(PathMarking::new(
+                        PathStatus::BEST | PathStatus::PRIMARY,
+                        None,
+                    )),
+                )
+                .unwrap(),
+                RouteMonitoringTlv::build(
+                    RouteMonitoringTlvIndex::Message,
+                    RouteMonitoringTlvValue::RxPeerAddress(RxPeerAddress::Ipv4(Ipv4Addr::new(
+                        192, 0, 2, 1,
+                    ))),
+                )
+                .unwrap(),
+                RouteMonitoringTlv::build(
+                    RouteMonitoringTlvIndex::Message,
+                    RouteMonitoringTlvValue::OriginVrf("C10".to_string()),
+                )
+                .unwrap(),
+                RouteMonitoringTlv::build(
+                    RouteMonitoringTlvIndex::Message,
+                    RouteMonitoringTlvValue::PreviousVrf("VRF-B".to_string()),
+                )
+                .unwrap(),
+                RouteMonitoringTlv::build(
+                    RouteMonitoringTlvIndex::Message,
+                    RouteMonitoringTlvValue::PreviousVrfSequence(vec![
+                        "VRF-B".to_string(),
+                        "VRF-A".to_string(),
+                    ]),
+                )
+                .unwrap(),
+            ],
+        )
+        .unwrap(),
+    ));
+
+    test_parsed_completely_with_one_input(&good_wire, &mut Default::default(), &good);
+    test_write(&good, &good_wire)?;
+
+    Ok(())
+}
+
+#[test]
+fn test_loc_peer_tlvs_value_too_long() {
+    let name = "a".repeat(255);
+
+    // 255 names of 255 bytes + 255 length octets = 65280 bytes: fits
+    let fits = RouteMonitoringTlvValue::PreviousVrfSequence(vec![name.clone(); 255]);
+    assert!(RouteMonitoringTlv::build(RouteMonitoringTlvIndex::Message, fits).is_ok());
+
+    // 256 names: 65536 bytes, one more than the 16-bit length can carry
+    let too_long = RouteMonitoringTlvValue::PreviousVrfSequence(vec![name; 256]);
+    assert_eq!(
+        RouteMonitoringTlv::build(RouteMonitoringTlvIndex::Message, too_long).err(),
+        Some(RouteMonitoringTlvError::ValueTooLong(65536))
+    );
+
+    let address = std::net::Ipv6Addr::LOCALHOST;
+    // address type (1) + address (16) + 65518 = 65535 bytes: fits
+    let fits = RouteMonitoringTlvValue::RxPeerAddress(RxPeerAddress::Ipv6WithInterfaceId {
+        address,
+        interface_id: vec![0; 65518],
+    });
+    assert!(RouteMonitoringTlv::build(RouteMonitoringTlvIndex::Message, fits).is_ok());
+
+    // one byte more
+    let too_long = RouteMonitoringTlvValue::RxPeerAddress(RxPeerAddress::Ipv6WithInterfaceId {
+        address,
+        interface_id: vec![0; 65519],
+    });
+    assert_eq!(
+        RouteMonitoringTlv::build(RouteMonitoringTlvIndex::Message, too_long).err(),
+        Some(RouteMonitoringTlvError::ValueTooLong(65536))
+    );
 }

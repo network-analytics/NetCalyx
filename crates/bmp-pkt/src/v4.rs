@@ -1,3 +1,4 @@
+// Copyright (C) 2026-present The NetCalyx Authors.
 // Copyright (C) 2022-present The NetGauze Authors.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
@@ -21,9 +22,176 @@ use netcalyx_bgp_pkt::BgpMessage;
 use netcalyx_bgp_pkt::capabilities::BgpCapability;
 use netcalyx_bgp_pkt::iana::BgpMessageType;
 use serde::{Deserialize, Serialize};
+use std::net::{Ipv4Addr, Ipv6Addr};
+use std::num::NonZeroU16;
 use strum_macros::{Display, FromRepr};
 
+/// Group bit of the 2-byte TLV index field on the wire. It only flags the
+/// remaining 15 bits as a [`GroupIndex`]; it is not part of any index value
+/// and is only handled by the conversions of [`RouteMonitoringTlvIndex`].
 pub const BMPV4_TLV_GROUP_GBIT: u16 = 0x8000;
+
+/// Largest value of the 15-bit index carried by a TLV index field.
+pub const BMPV4_TLV_INDEX_MAX: u16 = 0x7FFF;
+
+/// A TLV index value outside the 15 bits an index can use.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct TlvIndexOutOfRange(pub u16);
+
+impl std::fmt::Display for TlvIndexOutOfRange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "TLV index {} does not fit in {BMPV4_TLV_INDEX_MAX} (15 bits)",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for TlvIndexOutOfRange {}
+
+/// 1-based position of an NLRI within a BGP UPDATE, counted across the
+/// withdrawn routes, the MP reach/unreach attributes and the announced NLRIs,
+/// in that order. It is at most [`BMPV4_TLV_INDEX_MAX`] and never 0, which
+/// designates the whole message.
+///
+/// Draft: [draft-ietf-grow-bmp-tlv](https://datatracker.ietf.org/doc/draft-ietf-grow-bmp-tlv/)
+/// section 4.3.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "u16")]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct NlriIndex(NonZeroU16);
+
+impl NlriIndex {
+    /// Position of the first NLRI.
+    pub const FIRST: Self = Self(NonZeroU16::MIN);
+
+    /// `None` for 0 (the whole message) and above [`BMPV4_TLV_INDEX_MAX`].
+    pub const fn new(position: u16) -> Option<Self> {
+        match NonZeroU16::new(position) {
+            Some(position) if position.get() <= BMPV4_TLV_INDEX_MAX => Some(Self(position)),
+            _ => None,
+        }
+    }
+
+    pub const fn get(self) -> u16 {
+        self.0.get()
+    }
+
+    /// The position `count` NLRIs later, or `None` once it exceeds
+    /// [`BMPV4_TLV_INDEX_MAX`]: no TLV can refer to it.
+    pub fn advance(self, count: usize) -> Option<Self> {
+        let position = usize::from(self.get()).checked_add(count)?;
+        u16::try_from(position).ok().and_then(Self::new)
+    }
+}
+
+impl TryFrom<u16> for NlriIndex {
+    type Error = TlvIndexOutOfRange;
+
+    fn try_from(position: u16) -> Result<Self, Self::Error> {
+        Self::new(position).ok_or(TlvIndexOutOfRange(position))
+    }
+}
+
+#[cfg(feature = "fuzz")]
+impl<'a> arbitrary::Arbitrary<'a> for NlriIndex {
+    fn arbitrary(u: &mut arbitrary::Unstructured<'a>) -> arbitrary::Result<Self> {
+        Ok(Self::new(u.int_in_range(1..=BMPV4_TLV_INDEX_MAX)?).expect("in range"))
+    }
+}
+
+/// Identifier of a Group TLV, at most [`BMPV4_TLV_INDEX_MAX`].
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "u16")]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct GroupIndex(u16);
+
+impl GroupIndex {
+    /// `None` above [`BMPV4_TLV_INDEX_MAX`].
+    pub const fn new(id: u16) -> Option<Self> {
+        if id <= BMPV4_TLV_INDEX_MAX {
+            Some(Self(id))
+        } else {
+            None
+        }
+    }
+
+    pub const fn get(self) -> u16 {
+        self.0
+    }
+}
+
+impl TryFrom<u16> for GroupIndex {
+    type Error = TlvIndexOutOfRange;
+
+    fn try_from(id: u16) -> Result<Self, Self::Error> {
+        Self::new(id).ok_or(TlvIndexOutOfRange(id))
+    }
+}
+
+#[cfg(feature = "fuzz")]
+impl<'a> arbitrary::Arbitrary<'a> for GroupIndex {
+    fn arbitrary(u: &mut arbitrary::Unstructured<'a>) -> arbitrary::Result<Self> {
+        Ok(Self::new(u.int_in_range(0..=BMPV4_TLV_INDEX_MAX)?).expect("in range"))
+    }
+}
+
+/// What the index of a route monitoring TLV refers to.
+///
+/// Serialized as the raw 2-byte wire field (group bit included), as it was
+/// before the index was typed, so the JSON output stays compatible.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(from = "u16", into = "u16")]
+#[cfg_attr(feature = "fuzz", derive(arbitrary::Arbitrary))]
+pub enum RouteMonitoringTlvIndex {
+    /// The TLV applies to the whole message.
+    Message,
+    /// The TLV applies to the NLRIs of the
+    /// [`RouteMonitoringTlvValue::GroupTlv`] with this identifier.
+    Group(GroupIndex),
+    /// The TLV applies to a single NLRI of the BGP UPDATE.
+    Nlri(NlriIndex),
+}
+
+/// Split the 2-byte index field into its group bit and 15-bit value. This is
+/// the only place the group bit is interpreted.
+impl From<u16> for RouteMonitoringTlvIndex {
+    fn from(field: u16) -> Self {
+        let value = field & BMPV4_TLV_INDEX_MAX;
+        let index = if field & BMPV4_TLV_GROUP_GBIT != 0 {
+            GroupIndex::new(value).map(Into::into)
+        } else {
+            NlriIndex::new(value).map(Into::into)
+        };
+        // Only 0 outside a group has no index: it designates the whole message
+        index.unwrap_or(Self::Message)
+    }
+}
+
+/// The 2-byte index field: the group bit followed by the 15-bit value. This
+/// is the only place the group bit is set.
+impl From<RouteMonitoringTlvIndex> for u16 {
+    fn from(index: RouteMonitoringTlvIndex) -> Self {
+        match index {
+            RouteMonitoringTlvIndex::Message => 0,
+            RouteMonitoringTlvIndex::Nlri(position) => position.get(),
+            RouteMonitoringTlvIndex::Group(group) => BMPV4_TLV_GROUP_GBIT | group.get(),
+        }
+    }
+}
+
+impl From<NlriIndex> for RouteMonitoringTlvIndex {
+    fn from(index: NlriIndex) -> Self {
+        Self::Nlri(index)
+    }
+}
+
+impl From<GroupIndex> for RouteMonitoringTlvIndex {
+    fn from(index: GroupIndex) -> Self {
+        Self::Group(index)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "fuzz", derive(arbitrary::Arbitrary))]
@@ -79,7 +247,7 @@ impl BmpMessageValue {
 #[cfg_attr(feature = "fuzz", derive(arbitrary::Arbitrary))]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct RouteMonitoringTlv {
-    index: u16,
+    index: RouteMonitoringTlvIndex,
     value: RouteMonitoringTlvValue,
 }
 
@@ -87,27 +255,70 @@ pub struct RouteMonitoringTlv {
 #[cfg_attr(feature = "fuzz", derive(arbitrary::Arbitrary))]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub enum RouteMonitoringTlvError {
-    BadGroupTlvIndex(u16),
+    BadGroupTlvIndex(RouteMonitoringTlvIndex),
     BadBgpMessageType(BgpMessageType),
     VrfTableNameStringIsTooLong(usize),
+    VrfTableNameStringIsEmpty,
+    /// The TLV value does not fit the 16-bit TLV length field.
+    ValueTooLong(usize),
 }
 
 impl RouteMonitoringTlv {
     pub fn build(
-        index: u16,
+        index: RouteMonitoringTlvIndex,
         value: RouteMonitoringTlvValue,
     ) -> Result<Self, RouteMonitoringTlvError> {
         match &value {
             RouteMonitoringTlvValue::GroupTlv(_)
-                if index & BMPV4_TLV_GROUP_GBIT != BMPV4_TLV_GROUP_GBIT =>
+                if !matches!(index, RouteMonitoringTlvIndex::Group(_)) =>
             {
-                // First bit has to be one (G flag)
+                // A Group TLV must carry a group index
                 return Err(RouteMonitoringTlvError::BadGroupTlvIndex(index));
             }
             RouteMonitoringTlvValue::VrfTableName(str) => {
                 let len = str.len();
                 if len > 255 {
                     return Err(RouteMonitoringTlvError::VrfTableNameStringIsTooLong(len));
+                }
+            }
+            RouteMonitoringTlvValue::OriginVrf(str) | RouteMonitoringTlvValue::PreviousVrf(str) => {
+                if str.is_empty() {
+                    return Err(RouteMonitoringTlvError::VrfTableNameStringIsEmpty);
+                }
+                if str.len() > 255 {
+                    return Err(RouteMonitoringTlvError::VrfTableNameStringIsTooLong(
+                        str.len(),
+                    ));
+                }
+            }
+            RouteMonitoringTlvValue::PreviousVrfSequence(names) => {
+                if names.iter().any(|x| x.is_empty()) {
+                    return Err(RouteMonitoringTlvError::VrfTableNameStringIsEmpty);
+                }
+                if let Some(name) = names.iter().find(|x| x.len() > 255) {
+                    return Err(RouteMonitoringTlvError::VrfTableNameStringIsTooLong(
+                        name.len(),
+                    ));
+                }
+                let total: usize = names.iter().map(|x| 1 + x.len()).sum();
+                if total > usize::from(u16::MAX) {
+                    return Err(RouteMonitoringTlvError::ValueTooLong(total));
+                }
+            }
+            RouteMonitoringTlvValue::RxPeerAddress(addr) => {
+                let len = 1 + match addr {
+                    RxPeerAddress::SelfOriginated => 0,
+                    RxPeerAddress::Ipv4(_) => 4,
+                    RxPeerAddress::Ipv6(_) => 16,
+                    RxPeerAddress::Ipv6WithInterfaceId { interface_id, .. } => {
+                        16 + interface_id.len()
+                    }
+                    RxPeerAddress::Ipv6WithInterfaceName { interface_name, .. } => {
+                        16 + interface_name.len()
+                    }
+                };
+                if len > usize::from(u16::MAX) {
+                    return Err(RouteMonitoringTlvError::ValueTooLong(len));
                 }
             }
             RouteMonitoringTlvValue::BgpUpdate(update_pdu)
@@ -138,10 +349,22 @@ impl RouteMonitoringTlv {
             RouteMonitoringTlvValue::PathMarking(..) => {
                 Either::Left(RouteMonitoringTlvType::PathMarking)
             }
+            RouteMonitoringTlvValue::RxPeerAddress(_) => {
+                Either::Left(RouteMonitoringTlvType::RxPeerAddress)
+            }
+            RouteMonitoringTlvValue::OriginVrf(_) => {
+                Either::Left(RouteMonitoringTlvType::OriginVrf)
+            }
+            RouteMonitoringTlvValue::PreviousVrf(_) => {
+                Either::Left(RouteMonitoringTlvType::PreviousVrf)
+            }
+            RouteMonitoringTlvValue::PreviousVrfSequence(_) => {
+                Either::Left(RouteMonitoringTlvType::PreviousVrfSequence)
+            }
             RouteMonitoringTlvValue::Unknown { code, .. } => Either::Right(code),
         }
     }
-    pub const fn index(&self) -> u16 {
+    pub const fn index(&self) -> RouteMonitoringTlvIndex {
         self.index
     }
 
@@ -161,6 +384,12 @@ pub enum RouteMonitoringTlvType {
     VrfTableName = 3,
     BgpUpdatePdu = 4,
     PathMarking = 5,
+
+    // Loc-Peer draft (TBD1-TBD4), temporary code points
+    RxPeerAddress = 8,
+    OriginVrf = 9,
+    PreviousVrf = 10,
+    PreviousVrfSequence = 11,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -168,11 +397,44 @@ pub enum RouteMonitoringTlvType {
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub enum RouteMonitoringTlvValue {
     StatelessParsing(BgpCapability),
-    GroupTlv(Vec<u16>),
+    GroupTlv(Vec<NlriIndex>),
     VrfTableName(String),
     BgpUpdate(BgpMessage),
     PathMarking(PathMarking),
+    RxPeerAddress(RxPeerAddress),
+    OriginVrf(String),
+    PreviousVrf(String),
+    PreviousVrfSequence(Vec<String>),
     Unknown { code: u16, value: Vec<u8> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "fuzz", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub enum RxPeerAddress {
+    SelfOriginated,
+    Ipv4(Ipv4Addr),
+    Ipv6(Ipv6Addr),
+    Ipv6WithInterfaceId {
+        address: Ipv6Addr,
+        interface_id: Vec<u8>,
+    },
+    Ipv6WithInterfaceName {
+        address: Ipv6Addr,
+        interface_name: String,
+    },
+}
+
+impl RxPeerAddress {
+    pub const fn address_type(&self) -> u8 {
+        match self {
+            Self::SelfOriginated => 1,
+            Self::Ipv4(_) => 2,
+            Self::Ipv6(_) => 3,
+            Self::Ipv6WithInterfaceId { .. } => 4,
+            Self::Ipv6WithInterfaceName { .. } => 5,
+        }
+    }
 }
 
 /// Path Status TLV [draft-ietf-grow-bmp-path-marking-tlv](https://datatracker.ietf.org/doc/html/draft-ietf-grow-bmp-path-marking-tlv)
@@ -293,6 +555,20 @@ mod json_schema_impl {
     use schemars::{JsonSchema, Schema, SchemaGenerator};
     use std::borrow::Cow;
 
+    impl JsonSchema for super::RouteMonitoringTlvIndex {
+        fn schema_name() -> Cow<'static, str> {
+            "RouteMonitoringTlvIndex".into()
+        }
+
+        fn json_schema(_: &mut SchemaGenerator) -> Schema {
+            schemars::json_schema!({
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 65535
+            })
+        }
+    }
+
     impl JsonSchema for super::PathStatus {
         fn schema_name() -> Cow<'static, str> {
             "PathStatus".into()
@@ -408,8 +684,10 @@ impl RouteMonitoringMessage {
         update_pdu: BgpMessage,
         tlvs: Vec<RouteMonitoringTlv>,
     ) -> Result<Self, RouteMonitoringError> {
-        let update_pdu =
-            RouteMonitoringTlv::build(0, RouteMonitoringTlvValue::BgpUpdate(update_pdu))?;
+        let update_pdu = RouteMonitoringTlv::build(
+            RouteMonitoringTlvIndex::Message,
+            RouteMonitoringTlvValue::BgpUpdate(update_pdu),
+        )?;
 
         Ok(Self {
             peer_header,
@@ -433,6 +711,14 @@ impl RouteMonitoringMessage {
                 unreachable!("This TLV has to be BgpUpdatePdu (enforced by builder)");
             }
         }
+    }
+
+    pub fn into_parts(self) -> (PeerHeader, BgpMessage, Vec<RouteMonitoringTlv>) {
+        let update = match self.update_pdu.value {
+            RouteMonitoringTlvValue::BgpUpdate(update) => update,
+            _ => unreachable!("This TLV has to be BgpUpdatePdu (enforced by builder)"),
+        };
+        (self.peer_header, update, self.tlvs)
     }
 
     pub const fn tlvs(&self) -> &Vec<RouteMonitoringTlv> {
@@ -501,5 +787,68 @@ impl PeerDownNotificationMessage {
 
     pub const fn tlvs(&self) -> &Vec<PeerDownTlv> {
         &self.tlvs
+    }
+}
+
+#[cfg(test)]
+mod tlv_index_tests {
+    use super::*;
+
+    #[test]
+    fn index_serializes_as_the_raw_wire_field() {
+        let cases = [
+            (RouteMonitoringTlvIndex::Message, "0"),
+            (RouteMonitoringTlvIndex::Nlri(NlriIndex::FIRST), "1"),
+            (
+                RouteMonitoringTlvIndex::Group(GroupIndex::new(1).unwrap()),
+                "32769",
+            ),
+        ];
+        for (index, json) in cases {
+            assert_eq!(serde_json::to_string(&index).unwrap(), json);
+            assert_eq!(
+                serde_json::from_str::<RouteMonitoringTlvIndex>(json).unwrap(),
+                index
+            );
+        }
+    }
+
+    #[test]
+    fn indices_are_limited_to_15_bits() {
+        assert_eq!(NlriIndex::new(0), None);
+        assert_eq!(NlriIndex::new(BMPV4_TLV_INDEX_MAX + 1), None);
+        assert_eq!(GroupIndex::new(BMPV4_TLV_INDEX_MAX + 1), None);
+        assert_eq!(
+            GroupIndex::new(BMPV4_TLV_INDEX_MAX).map(GroupIndex::get),
+            Some(BMPV4_TLV_INDEX_MAX)
+        );
+        assert_eq!(GroupIndex::new(0).map(GroupIndex::get), Some(0));
+    }
+
+    #[test]
+    fn nlri_index_advances_up_to_the_limit() {
+        let last = usize::from(BMPV4_TLV_INDEX_MAX);
+        assert_eq!(NlriIndex::FIRST.advance(2), NlriIndex::new(3));
+        assert_eq!(
+            NlriIndex::FIRST.advance(last - 1),
+            NlriIndex::new(BMPV4_TLV_INDEX_MAX)
+        );
+        assert!(NlriIndex::new(BMPV4_TLV_INDEX_MAX).is_some());
+        assert_eq!(NlriIndex::FIRST.advance(last), None);
+        assert_eq!(NlriIndex::FIRST.advance(usize::MAX), None);
+    }
+
+    #[test]
+    fn group_tlv_requires_a_group_index() {
+        let group = || RouteMonitoringTlvValue::GroupTlv(vec![NlriIndex::FIRST]);
+        let group_index = RouteMonitoringTlvIndex::Group(GroupIndex::new(1).unwrap());
+        let nlri_index = RouteMonitoringTlvIndex::Nlri(NlriIndex::FIRST);
+        assert!(RouteMonitoringTlv::build(group_index, group()).is_ok());
+        for index in [RouteMonitoringTlvIndex::Message, nlri_index] {
+            assert_eq!(
+                RouteMonitoringTlv::build(index, group()),
+                Err(RouteMonitoringTlvError::BadGroupTlvIndex(index))
+            );
+        }
     }
 }
