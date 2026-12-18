@@ -691,7 +691,7 @@ mod tests {
                             (!support, support)
                         };
                         v4::RouteMonitoringTlv::build(
-                            0,
+                            v4::RouteMonitoringTlvIndex::Message,
                             v4::RouteMonitoringTlvValue::StatelessParsing(add_path_capability(
                                 send, receive,
                             )),
@@ -739,9 +739,7 @@ mod tests {
             assert!(remaining.is_empty());
             assert_eq!(parsed, message);
 
-            let BgpMessage::Update(update) = message else {
-                unreachable!()
-            };
+            let update = message.try_as_update().unwrap();
             let mut wire = Vec::new();
             update.write(&mut wire).unwrap();
             let parsed_result: nom::IResult<
@@ -828,7 +826,7 @@ mod tests {
                                 add_path_update(Some(42)),
                                 vec![
                                     v4::RouteMonitoringTlv::build(
-                                        0,
+                                        v4::RouteMonitoringTlvIndex::Message,
                                         v4::RouteMonitoringTlvValue::StatelessParsing(
                                             add_path_capability(send, receive),
                                         ),

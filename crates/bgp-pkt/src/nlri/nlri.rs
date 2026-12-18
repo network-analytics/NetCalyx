@@ -353,6 +353,10 @@ impl Ipv4MplsVpnUnicastAddress {
     pub const fn network(&self) -> Ipv4Unicast {
         self.network
     }
+
+    pub fn into_parts(self) -> (Option<u32>, RouteDistinguisher, Vec<MplsLabel>, Ipv4Unicast) {
+        (self.path_id, self.rd, self.label_stack, self.network)
+    }
 }
 
 impl NlriAddressType for Ipv4MplsVpnUnicastAddress {
@@ -560,6 +564,10 @@ impl Ipv6MplsVpnUnicastAddress {
 
     pub const fn network(&self) -> Ipv6Unicast {
         self.network
+    }
+
+    pub fn into_parts(self) -> (Option<u32>, RouteDistinguisher, Vec<MplsLabel>, Ipv6Unicast) {
+        (self.path_id, self.rd, self.label_stack, self.network)
     }
 
     pub const fn path_id(&self) -> Option<u32> {
@@ -1286,6 +1294,10 @@ impl Ipv4NlriMplsLabelsAddress {
     pub const fn prefix(&self) -> Ipv4Net {
         self.prefix
     }
+
+    pub fn into_parts(self) -> (Option<u32>, Vec<MplsLabel>, Ipv4Net) {
+        (self.path_id, self.labels, self.prefix)
+    }
 }
 
 impl NlriAddressType for Ipv4NlriMplsLabelsAddress {
@@ -1382,6 +1394,10 @@ impl Ipv6NlriMplsLabelsAddress {
 
     pub const fn prefix(&self) -> Ipv6Net {
         self.prefix
+    }
+
+    pub fn into_parts(self) -> (Option<u32>, Vec<MplsLabel>, Ipv6Net) {
+        (self.path_id, self.labels, self.prefix)
     }
 }
 
