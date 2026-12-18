@@ -31,7 +31,8 @@ use chrono::TimeZone;
 use ipnet::Ipv4Net;
 use netcalyx_bgp_pkt::BgpMessage;
 use netcalyx_bgp_pkt::capabilities::{
-    AddPathAddressFamily, AddPathCapability, BgpCapability, MultipleLabel, MultipleLabelsCapability,
+    AddPathAddressFamily, AddPathCapability, AddPathDirection, BgpCapability, MultipleLabel,
+    MultipleLabelsCapability,
 };
 use netcalyx_bgp_pkt::nlri::{
     Ipv4NlriMplsLabelsAddress, Ipv4Unicast, Ipv4UnicastAddress, MplsLabel,
@@ -298,9 +299,9 @@ fn test_bmp_v4_route_monitoring_with_stateless_parsing() -> Result<(), BmpMessag
                     RouteMonitoringTlvValue::StatelessParsing(BgpCapability::AddPath(
                         AddPathCapability::new(vec![AddPathAddressFamily::new(
                             AddressType::Ipv4Unicast,
-                            true,
-                            true,
-                        )]),
+                            AddPathDirection::Both,
+                        )])
+                        .unwrap(),
                     )),
                 )
                 .unwrap(),
@@ -474,8 +475,7 @@ fn test_bmp_v4_route_monitoring_without_stateless_parsing() -> Result<(), BmpMes
             MultipleLabelsMap::default(),
             AddPathMap::from_iter([AddPathAddressFamily::new(
                 AddressType::Ipv4Unicast,
-                true,
-                true,
+                AddPathDirection::Both,
             )]),
             true,
             true,

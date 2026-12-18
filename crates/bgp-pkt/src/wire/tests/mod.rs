@@ -27,7 +27,7 @@ use netcalyx_parse_utils::test_helpers::{
 };
 
 use crate::capabilities::{
-    AddPathAddressFamily, AddPathCapability, BgpCapability, BgpRoleCapability,
+    AddPathAddressFamily, AddPathCapability, AddPathDirection, BgpCapability, BgpRoleCapability,
     ExtendedNextHopEncoding, ExtendedNextHopEncodingCapability, FourOctetAsCapability,
     GracefulRestartCapability, MultiProtocolExtensionsCapability, MultipleLabel,
     MultipleLabelsCapability, UnrecognizedCapability,
@@ -84,8 +84,8 @@ fn test_add_path_map_direction_lookup() {
     let mut map = AddPathMap::default();
     assert!(!map.add_path_enabled(ipv4, MessageDirection::Inbound));
     assert!(!map.add_path_enabled(ipv4, MessageDirection::Outbound));
-    map.insert(AddPathAddressFamily::new(ipv4, false, true));
-    map.insert(AddPathAddressFamily::new(ipv6, true, false));
+    map.insert(AddPathAddressFamily::new(ipv4, AddPathDirection::Receive));
+    map.insert(AddPathAddressFamily::new(ipv6, AddPathDirection::Send));
     assert!(map.add_path_enabled(ipv4, MessageDirection::Inbound));
     assert!(!map.add_path_enabled(ipv4, MessageDirection::Outbound));
     assert!(!map.add_path_enabled(ipv6, MessageDirection::Inbound));
@@ -97,8 +97,8 @@ fn test_add_path_map_direction_lookup() {
         map
     );
     assert_eq!(
-        map.insert(AddPathAddressFamily::new(ipv4, true, false)),
-        Some(AddPathAddressFamily::new(ipv4, false, true))
+        map.insert(AddPathAddressFamily::new(ipv4, AddPathDirection::Send)),
+        Some(AddPathAddressFamily::new(ipv4, AddPathDirection::Receive))
     );
     assert_eq!(map.len(), 2);
     assert!(!map.add_path_enabled(ipv4, MessageDirection::Inbound));
@@ -106,13 +106,13 @@ fn test_add_path_map_direction_lookup() {
     assert!(map.get(&AddressType::Ipv4Multicast).is_none());
     assert_eq!(
         AddPathMap::from_iter([
-            AddPathAddressFamily::new(ipv4, false, true),
-            AddPathAddressFamily::new(ipv6, true, false),
-            AddPathAddressFamily::new(ipv4, true, false),
+            AddPathAddressFamily::new(ipv4, AddPathDirection::Receive),
+            AddPathAddressFamily::new(ipv6, AddPathDirection::Send),
+            AddPathAddressFamily::new(ipv4, AddPathDirection::Send),
         ]),
         AddPathMap::from_iter([
-            AddPathAddressFamily::new(ipv4, true, true),
-            AddPathAddressFamily::new(ipv6, true, false),
+            AddPathAddressFamily::new(ipv4, AddPathDirection::Both),
+            AddPathAddressFamily::new(ipv6, AddPathDirection::Send),
         ])
     );
     map.clear();
@@ -127,7 +127,7 @@ fn test_directional_add_path_storage() {
     let mut ctx = BgpParsingContext::new(
         true,
         MultipleLabelsMap::default(),
-        AddPathMap::from_iter([AddPathAddressFamily::new(ipv4, false, true)]),
+        AddPathMap::from_iter([AddPathAddressFamily::new(ipv4, AddPathDirection::Receive)]),
         true,
         true,
         true,
@@ -142,7 +142,7 @@ fn test_directional_add_path_storage() {
             .add_path_enabled(ipv4, MessageDirection::Outbound)
     );
     ctx.add_path_mut()
-        .insert(AddPathAddressFamily::new(ipv6, true, false));
+        .insert(AddPathAddressFamily::new(ipv6, AddPathDirection::Send));
     assert!(
         !ctx.add_path()
             .add_path_enabled(ipv6, MessageDirection::Inbound)
@@ -178,9 +178,10 @@ fn test_add_path_capability_preserves_both_directions() {
     let ipv4 = AddressType::Ipv4Unicast;
     let ipv6 = AddressType::Ipv6Unicast;
     let capability = AddPathCapability::new(vec![
-        AddPathAddressFamily::new(ipv4, false, true),
-        AddPathAddressFamily::new(ipv6, true, false),
-    ]);
+        AddPathAddressFamily::new(ipv4, AddPathDirection::Receive),
+        AddPathAddressFamily::new(ipv6, AddPathDirection::Send),
+    ])
+    .unwrap();
     let mut ctx = BgpParsingContext::default();
     ctx.update_capabilities(
         &BgpCapability::AddPath(capability.clone()),
@@ -197,9 +198,13 @@ fn test_add_path_direction_selection_and_capability_updates() {
     let ipv4 = AddressType::Ipv4Unicast;
     let mut ctx = BgpParsingContext::default();
     ctx.update_capabilities(
-        &BgpCapability::AddPath(AddPathCapability::new(vec![AddPathAddressFamily::new(
-            ipv4, false, true,
-        )])),
+        &BgpCapability::AddPath(
+            AddPathCapability::new(vec![AddPathAddressFamily::new(
+                ipv4,
+                AddPathDirection::Receive,
+            )])
+            .unwrap(),
+        ),
         MessageDirection::Inbound,
     );
     for direction in [
@@ -213,25 +218,11 @@ fn test_add_path_direction_selection_and_capability_updates() {
         );
     }
     ctx.add_path_mut()
-        .insert(AddPathAddressFamily::new(ipv4, true, true));
+        .insert(AddPathAddressFamily::new(ipv4, AddPathDirection::Both));
     assert!(
         ctx.add_path()
             .add_path_enabled(ipv4, MessageDirection::Outbound)
     );
-    let capability =
-        BgpCapability::AddPath(AddPathCapability::new(vec![AddPathAddressFamily::new(
-            ipv4, false, false,
-        )]));
-    ctx.update_capabilities(&capability, MessageDirection::Outbound);
-    assert!(
-        !ctx.add_path()
-            .add_path_enabled(ipv4, MessageDirection::Inbound)
-    );
-    assert!(
-        !ctx.add_path()
-            .add_path_enabled(ipv4, MessageDirection::Outbound)
-    );
-    assert!(ctx.add_path().is_empty());
 }
 
 #[test]
@@ -239,29 +230,36 @@ fn test_add_path_capability_merges_duplicates_but_replaces_previous_settings() {
     let ipv4 = AddressType::Ipv4Unicast;
     let ipv6 = AddressType::Ipv6Unicast;
     let mut ctx = BgpParsingContext::default();
-    ctx.update_add_path(&AddPathCapability::new(vec![
-        AddPathAddressFamily::new(ipv4, true, true),
-        AddPathAddressFamily::new(ipv6, true, true),
-    ]));
+    ctx.update_add_path(
+        &AddPathCapability::new(vec![
+            AddPathAddressFamily::new(ipv4, AddPathDirection::Both),
+            AddPathAddressFamily::new(ipv6, AddPathDirection::Both),
+        ])
+        .unwrap(),
+    );
     for entries in [
         vec![
-            AddPathAddressFamily::new(ipv4, true, false),
-            AddPathAddressFamily::new(ipv4, false, true),
+            AddPathAddressFamily::new(ipv4, AddPathDirection::Send),
+            AddPathAddressFamily::new(ipv4, AddPathDirection::Receive),
         ],
         vec![
-            AddPathAddressFamily::new(ipv4, false, true),
-            AddPathAddressFamily::new(ipv4, true, false),
+            AddPathAddressFamily::new(ipv4, AddPathDirection::Receive),
+            AddPathAddressFamily::new(ipv4, AddPathDirection::Send),
         ],
     ] {
-        ctx.update_add_path(&AddPathCapability::new(entries));
+        ctx.update_add_path(&AddPathCapability::new(entries).unwrap());
         assert_eq!(
             ctx.add_path().get(&ipv4),
-            Some(AddPathAddressFamily::new(ipv4, true, true))
+            Some(AddPathAddressFamily::new(ipv4, AddPathDirection::Both))
         );
     }
-    ctx.update_add_path(&AddPathCapability::new(vec![AddPathAddressFamily::new(
-        ipv4, false, true,
-    )]));
+    ctx.update_add_path(
+        &AddPathCapability::new(vec![AddPathAddressFamily::new(
+            ipv4,
+            AddPathDirection::Receive,
+        )])
+        .unwrap(),
+    );
     assert!(
         !ctx.add_path()
             .add_path_enabled(ipv4, MessageDirection::Outbound)
@@ -270,13 +268,9 @@ fn test_add_path_capability_merges_duplicates_but_replaces_previous_settings() {
         ctx.add_path()
             .add_path_enabled(ipv4, MessageDirection::Inbound)
     );
-    ctx.update_add_path(&AddPathCapability::new(vec![AddPathAddressFamily::new(
-        ipv4, false, false,
-    )]));
-    assert!(ctx.add_path().get(&ipv4).is_none());
     assert_eq!(
         ctx.add_path().get(&ipv6),
-        Some(AddPathAddressFamily::new(ipv6, true, true))
+        Some(AddPathAddressFamily::new(ipv6, AddPathDirection::Both))
     );
 }
 
@@ -377,7 +371,7 @@ fn test_directional_multiple_labels_storage() {
 fn test_multiple_labels_capability_keeps_first_duplicate_per_direction() {
     let ipv4 = AddressType::Ipv4NlriMplsLabels;
     let mut ctx = BgpParsingContext::default();
-    let capability = |counts: [u8; 2]| {
+    let capability = |counts: [u8; 3]| {
         BgpCapability::MultipleLabels(
             MultipleLabelsCapability::new(
                 counts
@@ -389,8 +383,8 @@ fn test_multiple_labels_capability_keeps_first_duplicate_per_direction() {
         )
     };
 
-    ctx.update_capabilities(&capability([2, 5]), MessageDirection::Inbound);
-    ctx.update_capabilities(&capability([5, 2]), MessageDirection::Outbound);
+    ctx.update_capabilities(&capability([0, 2, 5]), MessageDirection::Inbound);
+    ctx.update_capabilities(&capability([1, 5, 2]), MessageDirection::Outbound);
 
     assert_eq!(
         ctx.multiple_labels_limit(ipv4, MessageDirection::Inbound),
@@ -780,9 +774,13 @@ fn test_bgp_message_open_multi_protocol() -> Result<(), BgpMessageWritingError> 
             BgpOpenMessageParameter::Capabilities(vec![BgpCapability::ExtendedMessage]),
             BgpOpenMessageParameter::Capabilities(vec![BgpCapability::AddPath(
                 AddPathCapability::new(vec![
-                    AddPathAddressFamily::new(AddressType::Ipv4Unicast, false, true),
-                    AddPathAddressFamily::new(AddressType::Ipv4Multicast, false, true),
-                ]),
+                    AddPathAddressFamily::new(AddressType::Ipv4Unicast, AddPathDirection::Receive),
+                    AddPathAddressFamily::new(
+                        AddressType::Ipv4Multicast,
+                        AddPathDirection::Receive,
+                    ),
+                ])
+                .unwrap(),
             )]),
             // FQDN
             BgpOpenMessageParameter::Capabilities(vec![BgpCapability::Unrecognized(
@@ -1063,8 +1061,7 @@ fn test_bgp_add_path() -> Result<(), BgpMessageWritingError> {
             MultipleLabelsMap::default(),
             AddPathMap::from_iter([AddPathAddressFamily::new(
                 AddressType::Ipv4Unicast,
-                true,
-                true,
+                AddPathDirection::Both,
             )]),
             true,
             true,
@@ -1101,8 +1098,7 @@ fn test_bgp_add_path_withdraw() -> Result<(), BgpMessageWritingError> {
             MultipleLabelsMap::default(),
             AddPathMap::from_iter([AddPathAddressFamily::new(
                 AddressType::Ipv4Unicast,
-                true,
-                true,
+                AddPathDirection::Both,
             )]),
             true,
             true,
@@ -1176,8 +1172,7 @@ fn test_bgp_add_path_mp_ipv6_unicast() -> Result<(), BgpMessageWritingError> {
             MultipleLabelsMap::default(),
             AddPathMap::from_iter([AddPathAddressFamily::new(
                 AddressType::Ipv6Unicast,
-                true,
-                true,
+                AddPathDirection::Both,
             )]),
             true,
             true,
@@ -1315,8 +1310,7 @@ fn test_evpn_mp_reach() -> Result<(), BgpMessageWritingError> {
             MultipleLabelsMap::default(),
             AddPathMap::from_iter([AddPathAddressFamily::new(
                 AddressType::Ipv6Unicast,
-                true,
-                true,
+                AddPathDirection::Both,
             )]),
             true,
             true,
@@ -1433,8 +1427,7 @@ fn test_evpn_withdraw() -> Result<(), BgpMessageWritingError> {
             MultipleLabelsMap::default(),
             AddPathMap::from_iter([AddPathAddressFamily::new(
                 AddressType::Ipv6Unicast,
-                true,
-                true,
+                AddPathDirection::Both,
             )]),
             true,
             true,
@@ -1479,9 +1472,9 @@ fn test_bgp_role_otc_open() -> Result<(), BgpMessageWritingError> {
             BgpOpenMessageParameter::Capabilities(vec![BgpCapability::AddPath(
                 AddPathCapability::new(vec![AddPathAddressFamily::new(
                     AddressType::Ipv4Unicast,
-                    false,
-                    true,
-                )]),
+                    AddPathDirection::Receive,
+                )])
+                .unwrap(),
             )]),
             BgpOpenMessageParameter::Capabilities(vec![BgpCapability::GracefulRestartCapability(
                 GracefulRestartCapability::new(false, true, 120, vec![]),
@@ -1495,8 +1488,7 @@ fn test_bgp_role_otc_open() -> Result<(), BgpMessageWritingError> {
             MultipleLabelsMap::default(),
             AddPathMap::from_iter([AddPathAddressFamily::new(
                 AddressType::Ipv6Unicast,
-                true,
-                true,
+                AddPathDirection::Both,
             )]),
             true,
             true,
@@ -1566,8 +1558,7 @@ fn test_bgp_rfc7606_attr() -> Result<(), BgpMessageWritingError> {
         MultipleLabelsMap::default(),
         AddPathMap::from_iter([AddPathAddressFamily::new(
             AddressType::Ipv4Unicast,
-            true,
-            true,
+            AddPathDirection::Both,
         )]),
         true,
         true,

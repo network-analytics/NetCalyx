@@ -36,7 +36,7 @@ use netcalyx_iana::address_family::AddressType;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
-use crate::capabilities::AddPathAddressFamily;
+use crate::capabilities::{AddPathAddressFamily, AddPathDirection};
 use crate::nlri::{
     BgpLsLocalNodeDescriptors, BgpLsNodeDescriptors, BgpLsRemoteNodeDescriptors,
     LabeledIpv4NextHop, LabeledNextHop, RouteDistinguisher,
@@ -371,8 +371,10 @@ pub fn test_bgp_ls_vpn_mp_unreach() -> Result<(), MpUnreachWritingError> {
         nlri: vec![ls_nlri.clone(), ls_nlri.clone(), ls_nlri],
     };
 
-    let add_path_map =
-        AddPathMap::from_iter([AddPathAddressFamily::new(AddressType::BgpLsVpn, true, true)]);
+    let add_path_map = AddPathMap::from_iter([AddPathAddressFamily::new(
+        AddressType::BgpLsVpn,
+        AddPathDirection::Both,
+    )]);
     let ctx = BgpParsingContext::new(
         true,
         MultipleLabelsMap::default(),

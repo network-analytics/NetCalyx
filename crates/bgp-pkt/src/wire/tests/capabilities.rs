@@ -44,6 +44,65 @@ fn test_multiple_labels() -> Result<(), BGPCapabilityWritingError> {
 }
 
 #[test]
+fn test_multiple_labels_rejects_empty_capability() {
+    let labels = [0, 1].map(|count| MultipleLabel::new(AddressType::Ipv4NlriMplsLabels, count));
+    assert_eq!(
+        MultipleLabelsCapability::new(labels.to_vec()),
+        Err(InvalidMultipleLabelCount(0))
+    );
+    assert!(serde_json::from_value::<MultipleLabelsCapability>(serde_json::json!(labels)).is_err());
+
+    for wire in [&[8, 0][..], &[8, 8, 0, 1, 4, 0, 0, 1, 4, 1]] {
+        let error = LocatedBgpCapabilityParsingError::new(
+            unsafe { Span::new_from_raw_offset(2, &wire[2..]) },
+            BgpCapabilityParsingError::MultipleLabelError(
+                MultipleLabelParsingError::InvalidMultipleLabelCount(InvalidMultipleLabelCount(0)),
+            ),
+        );
+        test_parse_error::<BgpCapability, LocatedBgpCapabilityParsingError<'_>>(wire, &error);
+    }
+}
+
+#[test]
+fn test_multiple_labels_drops_invalid_counts() -> Result<(), BGPCapabilityWritingError> {
+    let wire = [8, 12, 0, 1, 4, 0, 0, 1, 4, 1, 0, 1, 4, 255];
+    let capability = BgpCapability::MultipleLabels(
+        MultipleLabelsCapability::new(vec![MultipleLabel::new(
+            AddressType::Ipv4NlriMplsLabels,
+            255,
+        )])
+        .unwrap(),
+    );
+    test_parsed_completely(&wire, &capability);
+    test_write(&capability, &[8, 4, 0, 1, 4, 255])
+}
+
+#[test]
+fn test_multiple_labels_rejects_unknown_families_with_ignored_counts() {
+    for count in [0, 1] {
+        let wire = [8, 8, 0xff, 0xff, 4, count, 0, 1, 4, 255];
+        let error = LocatedBgpCapabilityParsingError::new(
+            unsafe { Span::new_from_raw_offset(2, &wire[2..]) },
+            BgpCapabilityParsingError::MultipleLabelError(
+                MultipleLabelParsingError::AddressFamilyError(UndefinedAddressFamily(0xffff)),
+            ),
+        );
+        test_parse_error::<BgpCapability, LocatedBgpCapabilityParsingError<'_>>(&wire, &error);
+
+        let wire = [8, 8, 0, 1, 0xff, count, 0, 1, 4, 255];
+        let error = LocatedBgpCapabilityParsingError::new(
+            unsafe { Span::new_from_raw_offset(4, &wire[4..]) },
+            BgpCapabilityParsingError::MultipleLabelError(
+                MultipleLabelParsingError::SubsequentAddressFamilyError(
+                    UndefinedSubsequentAddressFamily(0xff),
+                ),
+            ),
+        );
+        test_parse_error::<BgpCapability, LocatedBgpCapabilityParsingError<'_>>(&wire, &error);
+    }
+}
+
+#[test]
 fn test_route_refresh() -> Result<(), BGPCapabilityWritingError> {
     let good_wire = [0x02, 0x00];
     let bad_wire = [0x02, 1];
@@ -225,23 +284,21 @@ fn test_graceful_restart() -> Result<(), BGPCapabilityWritingError> {
 fn test_parse_add_path() -> Result<(), BGPCapabilityWritingError> {
     let good_wire = [0x45, 0x04, 0x00, 0x02, 0x01, 0x03];
     let good_long_wire = [0x45, 0x08, 0x00, 0x01, 0x01, 0x02, 0x00, 0x02, 0x01, 0x01];
-    let bad_send_receive_wire = [0x45, 0x04, 0x00, 0x02, 0x01, 0x04];
     let bad_incomplete_wire = [0x45, 0x03, 0x00, 0x02, 0x01, 0x03];
 
-    let good = BgpCapability::AddPath(AddPathCapability::new(vec![AddPathAddressFamily::new(
-        AddressType::Ipv6Unicast,
-        true,
-        true,
-    )]));
-    let good_long = BgpCapability::AddPath(AddPathCapability::new(vec![
-        AddPathAddressFamily::new(AddressType::Ipv4Unicast, true, false),
-        AddPathAddressFamily::new(AddressType::Ipv6Unicast, false, true),
-    ]));
-    let bad_send_receive = LocatedBgpCapabilityParsingError::new(
-        unsafe { Span::new_from_raw_offset(5, &bad_send_receive_wire[5..]) },
-        BgpCapabilityParsingError::AddPathCapabilityError(
-            AddPathCapabilityParsingError::InvalidAddPathSendReceiveValue(bad_send_receive_wire[1]),
-        ),
+    let good = BgpCapability::AddPath(
+        AddPathCapability::new(vec![AddPathAddressFamily::new(
+            AddressType::Ipv6Unicast,
+            AddPathDirection::Both,
+        )])
+        .unwrap(),
+    );
+    let good_long = BgpCapability::AddPath(
+        AddPathCapability::new(vec![
+            AddPathAddressFamily::new(AddressType::Ipv4Unicast, AddPathDirection::Send),
+            AddPathAddressFamily::new(AddressType::Ipv6Unicast, AddPathDirection::Receive),
+        ])
+        .unwrap(),
     );
     let bad_incomplete = LocatedBgpCapabilityParsingError::new(
         unsafe { Span::new_from_raw_offset(5, &bad_incomplete_wire[6..]) },
@@ -252,10 +309,16 @@ fn test_parse_add_path() -> Result<(), BGPCapabilityWritingError> {
 
     test_parsed_completely(&good_wire, &good);
     test_parsed_completely(&good_long_wire, &good_long);
-    test_parse_error::<BgpCapability, LocatedBgpCapabilityParsingError<'_>>(
-        &bad_send_receive_wire,
-        &bad_send_receive,
-    );
+    for mode in [0, 4, 255] {
+        let wire = [0x45, 8, 0, 1, 1, 2, 0, 2, 1, mode, 2, 0];
+        let error = LocatedBgpCapabilityParsingError::new(
+            unsafe { Span::new_from_raw_offset(9, &wire[9..10]) },
+            BgpCapabilityParsingError::AddPathCapabilityError(
+                AddPathCapabilityParsingError::InvalidAddPathSendReceiveValue(mode),
+            ),
+        );
+        test_parse_error::<BgpCapability, LocatedBgpCapabilityParsingError<'_>>(&wire, &error);
+    }
     test_parse_error::<BgpCapability, LocatedBgpCapabilityParsingError<'_>>(
         &bad_incomplete_wire,
         &bad_incomplete,
@@ -264,6 +327,58 @@ fn test_parse_add_path() -> Result<(), BGPCapabilityWritingError> {
     test_write(&good, &good_wire)?;
 
     Ok(())
+}
+
+#[test]
+fn test_add_path_tuple_count() -> Result<(), BGPCapabilityWritingError> {
+    let family = AddPathAddressFamily::new(AddressType::Ipv4Unicast, AddPathDirection::Both);
+    assert_eq!(
+        serde_json::to_value(family).unwrap(),
+        serde_json::json!({
+            "address_type": AddressType::Ipv4Unicast,
+            "send": true,
+            "receive": true,
+        }),
+    );
+    let invalid_family = serde_json::json!({
+        "address_type": AddressType::Ipv4Unicast,
+        "send": false,
+        "receive": false,
+    });
+    assert!(serde_json::from_value::<AddPathAddressFamily>(invalid_family).is_err());
+    for count in [0, 64] {
+        let address_families = vec![family; count];
+        let json = serde_json::json!({ "address_families": &address_families });
+        assert_eq!(
+            AddPathCapability::new(address_families),
+            Err(InvalidAddPathTupleCount(count))
+        );
+        assert!(serde_json::from_value::<AddPathCapability>(json).is_err());
+    }
+
+    let empty_wire = [0x45, 0x00];
+    let empty_error = LocatedBgpCapabilityParsingError::new(
+        unsafe { Span::new_from_raw_offset(2, &empty_wire[2..]) },
+        BgpCapabilityParsingError::AddPathCapabilityError(
+            AddPathCapabilityParsingError::InvalidTupleCount(InvalidAddPathTupleCount(0)),
+        ),
+    );
+    test_parse_error::<BgpCapability, LocatedBgpCapabilityParsingError<'_>>(
+        &empty_wire,
+        &empty_error,
+    );
+
+    let max = AddPathCapability::new(vec![family; 63]).unwrap();
+    let json = serde_json::to_value(&max).unwrap();
+    assert_eq!(
+        serde_json::from_value::<AddPathCapability>(json).unwrap(),
+        max
+    );
+    let capability = BgpCapability::AddPath(max);
+    let mut max_wire = vec![0x45, 252];
+    max_wire.extend([0, 1, 1, 3].repeat(63));
+    test_parsed_completely(&max_wire, &capability);
+    test_write(&capability, &max_wire)
 }
 
 #[test]

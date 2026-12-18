@@ -341,13 +341,16 @@ impl<'a>
                     let (_, bgp_capability) = parse_into_located(data)?;
                     match &bgp_capability {
                         BgpCapability::AddPath(add_path) if is_loc_rib => {
-                            ctx.update_add_path(&AddPathCapability::new(
-                                add_path
-                                    .address_families()
-                                    .iter()
-                                    .map(loc_rib_add_path)
-                                    .collect(),
-                            ));
+                            ctx.update_add_path(
+                                &AddPathCapability::new(
+                                    add_path
+                                        .address_families()
+                                        .iter()
+                                        .map(loc_rib_add_path)
+                                        .collect(),
+                                )
+                                .expect("mapping preserves the validated ADD-PATH tuple count"),
+                            );
                         }
                         _ => ctx.update_capabilities(&bgp_capability, direction),
                     }
