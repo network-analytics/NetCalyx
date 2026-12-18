@@ -1,0 +1,117 @@
+# Copyright 2026 Ronny Trommer <ronny@no42.org>
+# SPDX-License-Identifier: MIT
+
+# YANG-Push chain: nl6 (simulated routers) -> NetCalyx
+# (UDP-notif receiver, Kafka producer) -> Kafka JSON + Schema Registry.
+#
+# NETCALYX_CONFIG is the rendered configuration; KEYS_DIR holds NETCONF keys.
+# NETCALYX_IMAGE defaults to the image from
+# `docker build -f crates/collector/Dockerfile -t netcalyx-collector .`.
+
+services:
+  kafka:
+    image: confluentinc/cp-kafka:8.3.3
+    environment:
+      CLUSTER_ID: bmwtY2xpY2tob3VzZS1lMmUtMQ
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:${E2E_KAFKA_PORT:?},CONTROLLER://0.0.0.0:9093,HOST://0.0.0.0:${E2E_KAFKA_HOST_PORT:?}
+      # PLAINTEXT is for containers, HOST is for the test running on the host.
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:${E2E_KAFKA_PORT:?},HOST://${E2E_HOST_IP:?}:${E2E_KAFKA_HOST_PORT:?}
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,HOST:PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    ports:
+      - "${E2E_HOST_IP:?}:${E2E_KAFKA_HOST_PORT:?}:${E2E_KAFKA_HOST_PORT:?}"
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-topics --bootstrap-server localhost:${E2E_KAFKA_PORT:?} --list >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+
+  schema-registry:
+    image: netcalyx-e2e-schema-registry
+    pull_policy: never
+    build:
+      context: ..
+      dockerfile_inline: |
+        FROM confluentinc/cp-schema-registry:8.3.3
+
+        ARG YANG_PLUGIN_VERSION=0.0.5
+        ARG YANG_PLUGIN_SHA256=3751e9ea59d92e087ee8e390d230aca15d07c6ee8caff0a930b403364b1de5fe
+
+        ADD --checksum=sha256:$$YANG_PLUGIN_SHA256 --chmod=644 \
+            https://github.com/network-analytics/yang-kafka-integration/releases/download/v$$YANG_PLUGIN_VERSION/yang-schema-registry-plugin-$$YANG_PLUGIN_VERSION-shaded.jar \
+            /usr/share/java/schema-registry/yang-schema-registry-plugin.jar
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      SCHEMA_REGISTRY_HOST_NAME: schema-registry
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: kafka:${E2E_KAFKA_PORT:?}
+      SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:${E2E_REGISTRY_PORT:?}
+      SCHEMA_REGISTRY_SCHEMA_PROVIDERS: ch.swisscom.kafka.schemaregistry.yang.YangSchemaProvider
+      # NetCalyx registers its bundled default library first. With the default
+      # BACKWARD the registry then answers 409 for most modules of the device
+      # library. NetCalyx reacts by setting those subjects to NONE and
+      # registering again, with one warning per module. NONE here only avoids
+      # those warnings.
+      SCHEMA_REGISTRY_SCHEMA_COMPATIBILITY_LEVEL: none
+      SCHEMA_REGISTRY_HEAP_OPTS: -Xmx512m
+    ports:
+      - "${E2E_HOST_IP:?}:${E2E_REGISTRY_HOST_PORT:?}:${E2E_REGISTRY_PORT:?}"
+    healthcheck:
+      # The 8.x image has no curl.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/${E2E_REGISTRY_PORT:?} && printf 'GET /subjects HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # nl6 creates the simulated routers in a network namespace through its API.
+  nl6:
+    # Override NL6_IMAGE to test another nl6 build.
+    image: ${NL6_IMAGE:-ghcr.io/labmonkeys-space/nl6:v0.40.2}
+    cap_add:
+      - NET_ADMIN
+      - SYS_ADMIN
+    # Docker's default AppArmor profile denies the mount nl6 needs to create
+    # its network namespace. Hosts without AppArmor are not affected.
+    security_opt:
+      - apparmor=unconfined
+    devices:
+      - /dev/net/tun
+    command: ["-netconf-enable", "-netconf-authorized-keys", "/keys/authorized_keys"]
+    volumes:
+      - ${KEYS_DIR:?KEYS_DIR must be set}/id_ed25519.pub:/keys/authorized_keys:ro
+    ports:
+      - "${E2E_HOST_IP:?}:${E2E_NL6_HOST_PORT:?}:8080"
+      - "${E2E_HOST_IP:?}:${E2E_ADMIN_HOST_PORT:?}:${E2E_ADMIN_PORT:?}"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:8080/api/v1/status"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  # NetCalyx shares the nl6 network namespace and reaches routers on NETCONF
+  # port 830.
+  netcalyx:
+    image: ${NETCALYX_IMAGE:-netcalyx-collector}
+    pull_policy: never
+    network_mode: service:nl6
+    depends_on:
+      nl6:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      schema-registry:
+        condition: service_healthy
+    volumes:
+      - ${KEYS_DIR:?KEYS_DIR must be set}/id_ed25519:/keys/id_ed25519:ro
+      - ${ADMIN_DIR:?ADMIN_DIR must be set}:/keys/admin:ro
+      - ${NETCALYX_CONFIG:?NETCALYX_CONFIG must be set}:/etc/netcalyx/config.yaml:ro
+      - ../../../../../assets/yang/ietf-telemetry-message:/opt/netcalyx/yang:ro
+    command: ["/etc/netcalyx/config.yaml"]
