@@ -1,0 +1,62 @@
+runtime:
+  threads: 8
+
+logging:
+  level: info
+  ansi: false
+  otlp: false
+
+telemetry:
+  url: "http://localhost:4317"
+  service_name: "netcalyx-nl6-test"
+  exporter_timeout: 3000
+  reader_interval: 15000
+  reader_timeout: 3000
+
+admin_api:
+  address: "0.0.0.0:${E2E_ADMIN_PORT}"
+  tls_cert_path: /keys/admin/cert.pem
+  tls_key_path: /keys/admin/key.pem
+  access_token: "${E2E_ADMIN_TOKEN}"
+
+udp_notif:
+  subscriber_timeout: 100
+  reassembly_max_segments: 1024
+
+  listeners:
+  - address: "${E2E_LISTENER_IP}:${E2E_LISTENER_PORT}"
+    workers: 1
+
+  anydata_strict_validation: false
+
+  netconf:
+    username: simadmin
+    private_key_path: /keys/id_ed25519
+    port: 830
+
+  yang_schema_store_path: /var/lib/netcalyx
+
+  publishers:
+    udp_notif_kafka_yang:
+      buffer_size: 50000
+      custom_yang_schemas:
+      endpoints:
+        full: !TelemetryKafkaYang
+          topic: "${E2E_TOPIC}"
+          schema_registry_url: "http://schema-registry:${E2E_REGISTRY_PORT}"
+          producer_config:
+            bootstrap.servers: "kafka:${E2E_KAFKA_PORT}"
+            message.timeout.ms: "60000"
+            queue.buffering.max.messages: "1000"
+          writer_id: netcalyx-e2e
+          yang_converter:
+            subject_prefix: e2e.
+            root_schema_name: ietf-telemetry-message
+            default_yang_lib_ref:
+              content_id: ietf-telemetry-message-full
+              yang_library_path: /opt/netcalyx/yang/yang-lib-full.xml
+              yang_lib_ref_path: /opt/netcalyx/yang
+            extension_yang_lib_ref:
+              content_id: ietf-telemetry-message-min
+              yang_library_path: /opt/netcalyx/yang/yang-lib-min.xml
+              yang_lib_ref_path: /opt/netcalyx/yang

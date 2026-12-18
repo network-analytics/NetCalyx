@@ -1,0 +1,28 @@
+lints.workspace = true
+
+[package]
+name = "netcalyx-e2e"
+version = "0.4.0"
+edition = "2024"
+authors = ["NetCalyx Authors"]
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true, features = ["derive", "env"] }
+netcalyx-netconf-proto = { workspace = true }
+netcalyx-yang-push = { workspace = true }
+rdkafka = { workspace = true, features = ["tokio", "cmake-build", "ssl-vendored"] }
+reqwest = { workspace = true, default-features = false, features = ["json", "rustls"] }
+schema-registry-client = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+serde_with = { workspace = true, features = ["default"] }
+serde_yaml = { workspace = true }
+tokio = { workspace = true, default-features = false, features = ["macros", "rt", "time"] }
+yang5 = { workspace = true }
+
+[[bin]]
+name = "netcalyx-e2e-test-framework"
+path = "common/test_framework/main.rs"
