@@ -1,0 +1,6 @@
+type: yang-push
+description: NetCalyx starts before a router sends periodic YANG-Push updates.
+startup: collector-first
+admin_api: true
+router:
+  resource_file: huawei_ne8000.json

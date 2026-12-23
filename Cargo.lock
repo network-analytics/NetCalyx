@@ -2962,6 +2962,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "netcalyx-e2e"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "netcalyx-netconf-proto",
+ "netcalyx-yang-push",
+ "rdkafka",
+ "reqwest",
+ "schema-registry-client",
+ "serde",
+ "serde_json",
+ "serde_with",
+ "serde_yaml",
+ "tokio",
+ "yang5",
+]
+
+[[package]]
 name = "netcalyx-flow-pkt"
 version = "0.4.0"
 dependencies = [

@@ -1,0 +1,6 @@
+type: yang-push
+description: Taking one interface down produces exactly one subscription 10 update.
+startup: collector-first
+admin_api: true
+router:
+  resource_file: huawei_ne8000.json
