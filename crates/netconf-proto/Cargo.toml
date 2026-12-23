@@ -11,7 +11,7 @@ repository = "https://github.com/network-analytics/NetCalyx"
 description = """
 NETCONF low-level protocol implementation
 """
-keywords = ["netconf", "yang", "parser", "protocol"]
+keywords = ["netconf", "parser", "protocol"]
 categories = ["network-programming", "parsing"]
 
 [dependencies]
@@ -27,10 +27,6 @@ futures-util = { workspace = true, features = ["sink"] }
 russh = { workspace = true }
 secrecy = { workspace = true }
 indexmap = { workspace = true, features = ["serde"] }
-petgraph = { workspace = true, default-features = false }
-sha2 = { workspace = true }
-schema-registry-client = { workspace = true }
-serde_json = { workspace = true }
 
 [dev-dependencies]
 clap = { workspace = true, features = ["derive"] }

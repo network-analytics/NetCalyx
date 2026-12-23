@@ -28,21 +28,23 @@
 //! All types implement XML round-trip serialization via
 //! [XmlSerialize]/[XmlDeserialize] and `serde` `Serialize`/`Deserialize`.
 
-use crate::xml_utils::{
+use crate::model::yang_push::filters::{
+    DatastoreFilterSpec, StreamFilterSpec, StreamSelectionFilterObjects,
+};
+use crate::model::yang_push::identities::{
+    ChangeType, ConfiguredSubscriptionState, Encoding, Transport,
+};
+use crate::model::yang_push::types::{CentiSeconds, SubscriptionId};
+use crate::model::yang_push::{
+    DISTRIBUTED_NOTIF_NS, SUBSCRIBED_NOTIFICATIONS_NS, YANG_PUSH_NS, YANG_PUSH_REVISION,
+};
+use crate::model::yanglib::DatastoreName;
+use chrono::{DateTime, Utc};
+use indexmap::IndexMap;
+use netcalyx_netconf_proto::xml_utils::{
     ParsingError, XmlDeserialize, XmlParser, XmlSerialize, XmlWriter, format_datetime,
     parse_datetime, xml_write_optional_text_leaf,
 };
-use crate::yang_push::filters::{
-    DatastoreFilterSpec, StreamFilterSpec, StreamSelectionFilterObjects,
-};
-use crate::yang_push::identities::{ChangeType, ConfiguredSubscriptionState, Encoding, Transport};
-use crate::yang_push::types::{CentiSeconds, SubscriptionId};
-use crate::yang_push::{
-    DISTRIBUTED_NOTIF_NS, SUBSCRIBED_NOTIFICATIONS_NS, YANG_PUSH_NS, YANG_PUSH_REVISION,
-};
-use crate::yanglib::DatastoreName;
-use chrono::{DateTime, Utc};
-use indexmap::IndexMap;
 use quick_xml::events::{BytesText, Event};
 use serde::{Deserialize, Serialize};
 use std::io;

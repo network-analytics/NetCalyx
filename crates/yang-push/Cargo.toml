@@ -24,7 +24,7 @@ serde_json = { workspace = true }
 strum = { workspace = true }
 strum_macros = { workspace = true }
 chrono = { workspace = true, default-features = true, features = ["serde"] }
-tokio = { workspace = true, default-features = false }
+tokio = { workspace = true, default-features = false, features = ["sync"] }
 tracing = { workspace = true }
 opentelemetry = { workspace = true, features = ["metrics", "trace", "logs"] }
 either = { workspace = true }
@@ -32,11 +32,24 @@ async-channel = { workspace = true }
 yang5 = { workspace = true }
 rustc-hash = { workspace = true }
 quick-xml = { workspace = true }
+indexmap = { workspace = true, features = ["serde"] }
+petgraph = { workspace = true, default-features = false }
+sha2 = { workspace = true }
+ciborium = { workspace = true }
 futures-util = { workspace = true }
 russh = { workspace = true }
 rand = { workspace = true }
 
 [dev-dependencies]
+netcalyx-parse-utils = { workspace = true }
+netcalyx-pcap-reader = { workspace = true }
+pcap-parser = { workspace = true, features = ["data"] }
+rstest = { workspace = true }
+tokio-util = { workspace = true, default-features = false, features = ["codec"] }
+clap = { workspace = true, features = ["derive"] }
+anyhow = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
+secrecy = { workspace = true }
 tracing-test = { workspace = true }
 tempfile = { workspace = true }
 bytes = { workspace = true }

@@ -14,20 +14,29 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::xml_utils::{ParsingError, XmlDeserialize, XmlParser, XmlSerialize, XmlWriter};
-use crate::yangparser::{YangDependencies, extract_yang_dependencies};
-use crate::{YANG_DATASTORES_NS_STR, YANG_LIBRARY_AUGMENTED_BY_NS, YANG_LIBRARY_NS};
+use crate::model::yangparser::{YangDependencies, extract_yang_dependencies};
 use indexmap::IndexMap;
-use petgraph::prelude::EdgeRef;
+use netcalyx_netconf_proto::xml_utils::{
+    ParsingError, XmlDeserialize, XmlParser, XmlSerialize, XmlWriter,
+};
 use quick_xml::events::{BytesText, Event};
-use russh::keys::signature::digest::Digest;
-use schema_registry_client::rest::models::RegisteredSchema;
-use schema_registry_client::rest::schema_registry_client::Client as SRClient;
+use quick_xml::name::Namespace;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use sha2::Digest;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::Path;
-use tracing::{debug, info, trace, warn};
+use tracing::{debug, warn};
+
+pub(crate) const YANG_LIBRARY_NS_STR: &str = "urn:ietf:params:xml:ns:yang:ietf-yang-library";
+pub(crate) const YANG_LIBRARY_NS: Namespace<'static> = Namespace(YANG_LIBRARY_NS_STR.as_bytes());
+pub(crate) const YANG_LIBRARY_AUGMENTED_BY_NS_STR: &str =
+    "urn:ietf:params:xml:ns:yang:ietf-yang-library-augmentedby";
+pub(crate) const YANG_LIBRARY_AUGMENTED_BY_NS: Namespace<'static> =
+    Namespace(YANG_LIBRARY_AUGMENTED_BY_NS_STR.as_bytes());
+pub(crate) const YANG_LIBRARY_AUGMENTED_BY_MODULE: &str = "ietf-yang-library-augmentedby";
+pub(crate) const YANG_DATASTORES_NS_STR: &str = "urn:ietf:params:xml:ns:yang:ietf-datastores";
+
 // ============================================================================
 // Core Structures
 // ============================================================================
@@ -192,301 +201,6 @@ impl YangLibrary {
             }
         }
         None
-    }
-
-    /// Register the YANG Lib to in the Confluent Schema Registry.
-    ///
-    /// `root_schema_name` is the name of the root module to register.
-    /// `subject_prefix` optional prefix to use for the subject name in the
-    /// schema registry. When it is set to None, the module name is used as the
-    /// subject. When it is set to a string, the string is prepended to the
-    /// module name `{subject_prefix}{module_name}`. `client` is the
-    /// Confluent Schema Registry client to use to register the schema.
-    ///
-    /// Note: references are registered recursively.
-    pub async fn register_schema<T: SRClient>(
-        &self,
-        root_schema_name: &str,
-        subject_prefix: Option<&str>,
-        schemas: &HashMap<Box<str>, Box<str>>,
-        client: &T,
-    ) -> Result<RegisteredSchema, SchemaConstructionError> {
-        if self.find_module(root_schema_name).is_none() {
-            return Err(SchemaConstructionError::ModuleNotFound {
-                module_name: root_schema_name.into(),
-            });
-        }
-        // Convert the YANG library into a dependency graph.
-        let graph = self
-            .to_graph(schemas)
-            .map_err(SchemaConstructionError::Graph)?;
-
-        let mut root_index = None;
-        let mut nodes_with_zero_outgoing_edges = HashSet::new();
-        for node_idx in graph.node_indices() {
-            // it's safe to unwrap here since we constructed the graph above
-            if root_schema_name == *graph.node_weight(node_idx).unwrap() {
-                root_index = Some(node_idx);
-            }
-            let in_degree: usize = graph
-                .neighbors_directed(node_idx, petgraph::Direction::Outgoing)
-                .count();
-            if in_degree == 0 {
-                nodes_with_zero_outgoing_edges.insert(*graph.node_weight(node_idx).unwrap());
-            }
-        }
-        let topo_sorted = petgraph::algo::toposort(&graph, None).map_err(|x| {
-            SchemaConstructionError::CycleDetected(
-                (*graph.node_weight(x.node_id()).unwrap()).into(),
-            )
-        })?;
-
-        if tracing::enabled!(tracing::Level::DEBUG) {
-            let topo_sort = topo_sorted
-                .iter()
-                .map(|idx| graph.node_weight(*idx).unwrap().to_string())
-                .collect::<Vec<String>>()
-                .join(",");
-            debug!(
-                "topological sort to register schemas in the the schema registry: {}",
-                topo_sort
-            );
-        }
-        // safe to unwrap since we constructed the graph above and checked the
-        // root module exists
-        let root_index = root_index.unwrap();
-        let mut supplied_references: HashMap<
-            &str,
-            schema_registry_client::rest::models::SchemaReference,
-        > = HashMap::new();
-        for node_idx in topo_sorted {
-            let name = *graph.node_weight(node_idx).unwrap();
-            debug!("Starting process to register schema {name}");
-            self.find_module(root_schema_name)
-                .ok_or(SchemaConstructionError::ModuleNotFound {
-                    module_name: name.into(),
-                })?;
-            // Extract features if this is a module (not a submodule)
-            let tags = if let Some(module) = self.find_module(name) {
-                Self::get_features(module.features())
-            } else {
-                None
-            };
-            let mut references = Vec::new();
-            for incoming_edge in graph.edges_directed(node_idx, petgraph::Direction::Incoming) {
-                let dep_name = *graph.node_weight(incoming_edge.source()).unwrap();
-                let dep = supplied_references.get(dep_name).unwrap().clone();
-                if tracing::enabled!(tracing::Level::DEBUG) {
-                    match client
-                        .get_version(
-                            dep.subject.as_deref().unwrap_or(""),
-                            dep.version.unwrap_or(1),
-                            false,
-                            None,
-                        )
-                        .await
-                    {
-                        Ok(retrieved) => {
-                            let features = retrieved
-                                .metadata
-                                .unwrap_or_default()
-                                .tags
-                                .unwrap_or_default()
-                                .get("features")
-                                .unwrap_or(&vec![])
-                                .iter()
-                                .map(|x| x.to_string())
-                                .collect::<Vec<String>>()
-                                .join(",");
-                            debug!(
-                                "For schema `{name}` registering reference `{dep_name}` with features [{features}]"
-                            );
-                        }
-                        Err(e) => {
-                            warn!("Failed to get schema `{dep_name}`: {e}");
-                        }
-                    }
-                }
-                references.push(dep);
-            }
-            // Sort references for consistent schema registration
-            references.sort_by(|a, b| match (&a.name, &b.name) {
-                (Some(a), Some(b)) => a.cmp(b),
-                (Some(_), None) => std::cmp::Ordering::Greater,
-                (None, Some(_)) => std::cmp::Ordering::Less,
-                (None, None) => std::cmp::Ordering::Equal,
-            });
-            let schema = schema_registry_client::rest::models::Schema {
-                schema_type: Some("YANG".to_string()),
-                references: Some(references),
-                metadata: Some(Box::new(schema_registry_client::rest::models::Metadata {
-                    properties: None,
-                    tags: tags.clone(),
-                    sensitive: None,
-                })),
-                rule_set: None,
-                schema: schemas.get(name).unwrap().to_string(),
-            };
-
-            if tracing::enabled!(tracing::Level::DEBUG) {
-                let schema_ref = &schema;
-                let features = schema_ref
-                    .metadata
-                    .as_ref()
-                    .unwrap_or(&Box::new(
-                        schema_registry_client::rest::models::Metadata::default(),
-                    ))
-                    .tags
-                    .as_ref()
-                    .unwrap_or(&BTreeMap::default())
-                    .get("features")
-                    .unwrap_or(&vec![])
-                    .iter()
-                    .map(|x| x.to_string())
-                    .collect::<Vec<String>>()
-                    .join(",");
-                debug!("Registering schema `{name}` with features [{features}]");
-            }
-            let registered_schema =
-                Self::register_with_retry(client, name, subject_prefix, &schema).await?;
-            let schema_reference = schema_registry_client::rest::models::SchemaReference {
-                name: Some(name.to_string()),
-                subject: Some(registered_schema.subject.clone().unwrap_or_default()),
-                version: Some(registered_schema.version.unwrap_or_default()),
-            };
-            supplied_references.insert(name, schema_reference);
-        }
-        let tags = if let Some(module) = self.find_module(root_schema_name) {
-            Self::get_features(module.features())
-        } else {
-            None
-        };
-        let mut refs = Vec::new();
-        let mut supplied_schema = schema_registry_client::rest::models::Schema {
-            schema_type: Some("YANG".to_string()),
-            references: None,
-            metadata: Some(Box::new(schema_registry_client::rest::models::Metadata {
-                tags,
-                properties: None,
-                sensitive: None,
-            })),
-            rule_set: None,
-            schema: schemas.get(root_schema_name).unwrap().to_string(),
-        };
-        for incoming_edge in graph.edges_directed(root_index, petgraph::Direction::Incoming) {
-            let dep = *graph.node_weight(incoming_edge.source()).unwrap();
-            debug!("Adding Root {dep} Depending on {root_schema_name}");
-            refs.push(supplied_references.get(dep).unwrap().clone());
-        }
-        // This part adds the deviations to the root scheme
-        for n in nodes_with_zero_outgoing_edges {
-            debug!("Adding Root {n} Depending on {root_schema_name}");
-            refs.push(supplied_references.get(n).unwrap().clone());
-        }
-        if !refs.is_empty() {
-            // Sort references for consistent schema registration
-            refs.sort_by(|a, b| match (&a.name, &b.name) {
-                (Some(a), Some(b)) => a.cmp(b),
-                (Some(_), None) => std::cmp::Ordering::Greater,
-                (None, Some(_)) => std::cmp::Ordering::Less,
-                (None, None) => std::cmp::Ordering::Equal,
-            });
-            supplied_schema.references = Some(refs);
-        }
-        Self::register_with_retry(client, root_schema_name, subject_prefix, &supplied_schema).await
-    }
-
-    async fn register_with_retry<T: SRClient>(
-        client: &T,
-        name: &str,
-        subject_prefix: Option<&str>,
-        schema: &schema_registry_client::rest::models::Schema,
-    ) -> Result<RegisteredSchema, SchemaConstructionError> {
-        let subject = format!("{}{}", subject_prefix.unwrap_or(""), name);
-        trace!(
-            "registering schema `{name}` as subject `{subject}` with payload {}",
-            serde_json::to_string(schema).unwrap_or_else(|_| format!("{schema:?}"))
-        );
-        let registered_schema_result = client.register_schema(&subject, schema, false).await;
-        let registered_schema = match registered_schema_result {
-            Ok(registered_schema) => {
-                // version number is only returned from schema registry 7.4
-                // and higher, older versions don't return the version number,
-                // thus we need to make more calls to the schema registry to
-                // obtain the version number.
-                if registered_schema.version.is_none() {
-                    let schema = client
-                        .get_by_subject_and_id(Some(&subject), registered_schema.id.unwrap(), None)
-                        .await
-                        .map_err(|e| {
-                            warn!("failed to obtain registered schema {e}");
-                            SchemaConstructionError::RegistrationError(e)
-                        })?;
-                    client
-                        .get_by_schema(&subject, &schema, false, false)
-                        .await
-                        .map_err(|e| {
-                            warn!("failed to obtain registered schema {e}");
-                            SchemaConstructionError::RegistrationError(e)
-                        })?
-                } else {
-                    registered_schema
-                }
-            }
-            Err(e) => {
-                warn!(
-                    "Failed to register schema `{name}` as subject `{subject}` with error `{e:?}`, trying again with disabling compatibility check"
-                );
-                let server_config = schema_registry_client::rest::models::ServerConfig {
-                    compatibility: Some(
-                        schema_registry_client::rest::models::CompatibilityLevel::None,
-                    ),
-                    ..Default::default()
-                };
-                trace!(
-                    "updating config for subject `{subject}` with payload {}",
-                    serde_json::to_string(&server_config)
-                        .unwrap_or_else(|_| format!("{server_config:?}"))
-                );
-                client
-                    .update_config(&subject, &server_config)
-                    .await
-                    .map_err(|e| {
-                        warn!("Failed to update config for subject `{subject}`: {e}");
-                        SchemaConstructionError::RegistrationError(e)
-                    })?;
-                trace!(
-                    "re-registering schema `{name}` as subject `{subject}` with payload {}",
-                    serde_json::to_string(schema).unwrap_or_else(|_| format!("{schema:?}"))
-                );
-                client
-                    .register_schema(&subject, schema, false)
-                    .await
-                    .map_err(|e| {
-                        warn!("Failed to register schema `{name}` as subject `{subject}` after disabling compatibility check: {e:?}");
-                        SchemaConstructionError::RegistrationError(e)
-                    })?
-            }
-        };
-        trace!(
-            "received response for subject `{subject}`: {}",
-            serde_json::to_string(&registered_schema)
-                .unwrap_or_else(|_| format!("{registered_schema:?}"))
-        );
-        info!(
-            "registered schema {name} with subject `{:?}`, version `{:?}` and ID `{:?}`",
-            registered_schema.subject, registered_schema.version, registered_schema.id,
-        );
-        Ok(registered_schema)
-    }
-
-    fn get_features(features: &[Box<str>]) -> Option<BTreeMap<String, Vec<String>>> {
-        let features = features.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        if features.is_empty() {
-            None
-        } else {
-            Some(BTreeMap::from([("features".to_string(), features)]))
-        }
     }
 
     /// Create a graph representation of the YANG library
@@ -2478,23 +2192,6 @@ pub enum DependencyError {
 impl std::error::Error for DependencyError {}
 
 #[derive(Debug, strum_macros::Display)]
-pub enum SchemaConstructionError {
-    #[strum(to_string = "Failed to convert schema to graph {0}")]
-    Graph(Box<str>),
-
-    #[strum(to_string = "Module '{module_name}' not found")]
-    ModuleNotFound { module_name: Box<str> },
-
-    #[strum(to_string = "Dependency cycle detected at node {0}")]
-    CycleDetected(Box<str>),
-
-    #[strum(to_string = "Schema registration error {0}")]
-    RegistrationError(schema_registry_client::rest::apis::Error),
-}
-
-impl std::error::Error for SchemaConstructionError {}
-
-#[derive(Debug, strum_macros::Display)]
 pub enum SchemaLoadingError {
     #[strum(to_string = "no valid location found to the schema of the module `{module_name}`")]
     NoValidLocationFound { module_name: Box<str> },
@@ -2522,7 +2219,7 @@ impl From<io::Error> for SchemaLoadingError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::test_xml_value;
+    use crate::model::test_helpers::test_xml_value;
 
     fn get_example_yang_lib() -> YangLibrary {
         let ietf_hardware_module = Module::new(

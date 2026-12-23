@@ -24,8 +24,8 @@ use crate::fake_device::{
 use crate::harness::{
     CentiSeconds, Encoding, SubscriptionInfo, Transport, UpdateTrigger, YangPushModuleVersion,
 };
-use netcalyx_udp_notif_pkt::notification::Target;
 use netcalyx_udp_notif_service::SessionInfo;
+use netcalyx_yang_push::model::notification::Target;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;

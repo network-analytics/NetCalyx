@@ -13,8 +13,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use netcalyx_udp_notif_pkt::decoded::UdpNotifPacketDecoded;
 use netcalyx_udp_notif_service::actor::ActorHandle;
+use netcalyx_yang_push::model::decoded::UdpNotifPacketDecoded;
 use std::time::Duration;
 use tracing::{debug, error, info};
 

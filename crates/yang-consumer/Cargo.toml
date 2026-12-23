@@ -16,7 +16,6 @@ categories = ["network-programming", "command-line-utilities"]
 build = "build.rs"
 
 [dependencies]
-netcalyx-netconf-proto = { workspace = true }
 netcalyx-yang-push = { workspace = true }
 anyhow = { workspace = true }
 clap = { workspace = true, features = ["derive", "string"] }

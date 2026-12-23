@@ -108,6 +108,7 @@ notify = { workspace = true }
 sysinfo = { workspace = true, default-features = false, features = ["system"] }
 criterion = { workspace = true, optional = true } # dev-dependency for benchmarks
 schema-registry-client = { workspace = true }
+petgraph = { workspace = true, default-features = false }
 russh = { workspace = true }
 clap = { workspace = true, features = ["derive", "string"] }
 axum = { workspace = true }

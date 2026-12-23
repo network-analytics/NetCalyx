@@ -16,10 +16,10 @@
 
 use super::{build_subscription_info, check_xpath_target_resolves, normalize_json_target_xpath};
 use crate::ContentId;
+use crate::model::notification::{SubscriptionStartedModified, Target};
+use crate::model::yang_push::identities::{Encoding, Transport};
+use crate::model::yang_push::subscription::YangPushModuleVersion;
 use crate::yang_schema::store::SubscriptionInfo;
-use netcalyx_netconf_proto::yang_push::identities::{Encoding, Transport};
-use netcalyx_netconf_proto::yang_push::subscription::YangPushModuleVersion;
-use netcalyx_udp_notif_pkt::notification::{SubscriptionStartedModified, Target};
 use std::net::{IpAddr, SocketAddr};
 use yang5::data::DataFormat;
 

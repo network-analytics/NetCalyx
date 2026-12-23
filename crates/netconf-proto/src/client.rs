@@ -14,29 +14,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::YANG_LIBRARY_AUGMENTED_BY_MODULE;
 use crate::capabilities::{Capability, NetconfVersion};
 use crate::codec::{SshCodec, SshCodecError};
 use crate::protocol::{
     Filter, GetSchemaFormat, Hello, NetConfMessage, Rpc, RpcOperation, RpcReply, RpcReplyContent,
     RpcResponse, WellKnownOperation, WellKnownRpcResponse,
 };
-use crate::xml_utils::{ParsingError, XmlDeserialize};
-use crate::yang_module_cache::{ModuleFetch, YangModuleCache};
-use crate::yang_push::SUBSCRIBED_NOTIFICATIONS_NS;
-use crate::yang_push::filters::Filters;
-use crate::yang_push::subscription::{DatastoreSelectionFilterObjects, Subscription, Target};
-use crate::yang_push::types::SubscriptionId;
-use crate::yanglib::{
-    BackwardCompatibilityChecker, DependencyError, ImportOnlyModule, Module, ModuleSetBuilder,
-    Submodule, YangLibrary,
-};
-use crate::yangparser::extract_yang_dependencies;
+use crate::xml_utils::ParsingError;
 use futures_util::SinkExt;
 use futures_util::stream::StreamExt;
-use quick_xml::NsReader;
 use secrecy::ExposeSecret;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::HashSet;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -86,12 +74,6 @@ pub enum NetConfSshClientError {
         to_string = "Session ID is not defined in the <hello> message received from the server"
     )]
     SessionIdIsNotDefined,
-
-    #[strum(to_string = "Encountered an error while parsing YANG Module {name}: {error}")]
-    YangSchemaParsingError { name: String, error: String },
-
-    #[strum(to_string = "Error computing the YANG dependency graph {0}")]
-    DependencyError(DependencyError),
 
     #[strum(to_string = "Error in exchanging the <hello> message with the server: {0}")]
     HelloMessageError(String),
@@ -155,7 +137,6 @@ pub struct NetconfSshConnectConfig<H> {
     /// to [`crate::codec::DEFAULT_MAX_MESSAGE_SIZE`], override with
     /// [`NetconfSshConnectConfig::with_max_message_size`].
     max_message_size: usize,
-    module_cache: YangModuleCache,
 }
 
 impl<H: russh::client::Handler> NetconfSshConnectConfig<H> {
@@ -177,7 +158,6 @@ impl<H: russh::client::Handler> NetconfSshConnectConfig<H> {
             handler,
             config,
             max_message_size: crate::codec::DEFAULT_MAX_MESSAGE_SIZE,
-            module_cache: YangModuleCache::new(),
         }
     }
 
@@ -185,11 +165,6 @@ impl<H: russh::client::Handler> NetconfSshConnectConfig<H> {
     /// Defaults to [`crate::codec::DEFAULT_MAX_MESSAGE_SIZE`].
     pub const fn with_max_message_size(mut self, max_message_size: usize) -> Self {
         self.max_message_size = max_message_size;
-        self
-    }
-
-    pub fn with_module_cache(mut self, module_cache: YangModuleCache) -> Self {
-        self.module_cache = module_cache;
         self
     }
 
@@ -316,7 +291,6 @@ where
         stream,
         config.announce_caps,
         config.max_message_size,
-        config.module_cache,
     )
     .await
 }
@@ -336,19 +310,6 @@ pub struct NetConfSshClient<T> {
 
     /// Keep track of the message IDs sent to the peer
     next_message_id: u32,
-
-    /// Cache peer's YANG Library
-    yang_library: Option<Arc<YangLibrary>>,
-
-    /// Cache configured YANG-Push filters on the device, this is used to avoid
-    /// making multiple requests to the device to get the filters when
-    /// processing multiple subscriptions
-    yang_push_filters: Option<Filters>,
-
-    /// Global YANG module cache shared across all sessions that use the same
-    /// [`YangModuleCache`] instance. Populated transparently by
-    /// [`get_yang_module`](Self::get_yang_module); callers see no difference.
-    module_cache: YangModuleCache,
 }
 
 impl<T> NetConfSshClient<T> {
@@ -372,14 +333,6 @@ impl<T> NetConfSshClient<T> {
         let ret = self.next_message_id;
         self.next_message_id += 1;
         ret
-    }
-
-    pub fn yang_library(&self) -> Option<Arc<YangLibrary>> {
-        self.yang_library.as_ref().map(Arc::clone)
-    }
-
-    pub fn module_cache(&self) -> &YangModuleCache {
-        &self.module_cache
     }
 }
 
@@ -438,7 +391,6 @@ impl<T: AsyncRead + AsyncWrite + Unpin> NetConfSshClient<T> {
         stream: T,
         announce_caps: HashSet<Capability>,
         max_message_size: usize,
-        module_cache: YangModuleCache,
     ) -> Result<Self, NetConfSshClientError> {
         let framed = Framed::new(stream, SshCodec::with_max_message_size(max_message_size));
         let (framed, session_id, peer_caps) = Self::exchange_hello(framed, announce_caps).await?;
@@ -449,9 +401,6 @@ impl<T: AsyncRead + AsyncWrite + Unpin> NetConfSshClient<T> {
             peer_caps,
             session_id,
             next_message_id,
-            yang_library: None,
-            yang_push_filters: None,
-            module_cache,
         })
     }
 
@@ -524,86 +473,21 @@ impl<T: AsyncRead + AsyncWrite + Unpin> NetConfSshClient<T> {
         Ok(())
     }
 
-    /// Fetch a YANG module from the device via the NETCONF `get-schema` RPC,
-    /// consulting the shared module cache first.
+    /// Issue a `<get-schema>` RPC ([RFC 6022]) for `(identifier, version)` in
+    /// YANG format and return the schema text.
     ///
-    /// Caching requires a `version`: the shared cache is keyed by
-    /// `(name, revision)`, so only modules that carry a revision are cached.
-    /// When `version` is `Some`, a cache hit skips the RPC entirely and a miss
-    /// populates the cache for all future calls.  When `version` is `None` the
-    /// module is fetched straight from the device on every call, bypassing the
-    /// cache.
-    ///
-    /// Concurrent fetches of the same `(name, revision)` across sessions are
-    /// de-duplicated via [`YangModuleCache::begin_fetch`]: only one session
-    /// (the leader) issues the RPC while the others await its result. This is
-    /// sound because a given `(name, revision)` identifies stable content
-    /// regardless of which device served it ([RFC 7950] §11).
-    ///
-    /// [RFC 7950]: https://www.rfc-editor.org/rfc/rfc7950
-    pub async fn get_yang_module(
+    /// [RFC 6022]: https://www.rfc-editor.org/rfc/rfc6022
+    pub async fn get_schema(
         &mut self,
-        name: &str,
+        identifier: &str,
         version: Option<&str>,
-    ) -> Result<Arc<str>, NetConfSshClientError> {
-        // Unversioned modules are never cached; fetch straight from the device.
-        let Some(version) = version else {
-            return self.fetch_module_rpc(name, None).await;
-        };
-
-        // `module_cache` is a cheap-to-clone handle; clone it so the fetch
-        // below can borrow `&mut self` without conflicting with the
-        // cache borrow.
-        let cache = self.module_cache.clone();
-        loop {
-            match cache.begin_fetch(name, version) {
-                ModuleFetch::Cached(cached) => {
-                    trace!(
-                        "[{}] yang module cache hit for `{name}` revision {version}",
-                        self.peer
-                    );
-                    return Ok(cached);
-                }
-                ModuleFetch::Wait(waiter) => {
-                    trace!(
-                        "[{}] awaiting in-flight fetch for `{name}` revision {version}",
-                        self.peer
-                    );
-                    if let Some(text) = waiter.wait().await {
-                        return Ok(text);
-                    }
-                    // The leader failed; retry — we become a new leader or
-                    // waiter.
-                    debug!(
-                        "[{}] leader fetch for `{name}` revision {version} failed, retrying",
-                        self.peer
-                    );
-                }
-                ModuleFetch::Lead(lease) => {
-                    // We are the leader: perform the RPC.
-                    // On success publish the text to waiters;
-                    // on error the lease drops, freeing them.
-                    let text = self.fetch_module_rpc(name, Some(version)).await?;
-                    lease.fulfil(Arc::clone(&text));
-                    return Ok(text);
-                }
-            }
-        }
-    }
-
-    /// Issue a `get-schema` RPC for `(name, version)` and return the raw module
-    /// text. This talks to the device directly and does not touch the cache.
-    async fn fetch_module_rpc(
-        &mut self,
-        name: &str,
-        version: Option<&str>,
-    ) -> Result<Arc<str>, NetConfSshClientError> {
+    ) -> Result<Box<str>, NetConfSshClientError> {
         debug!(
-            "[{}] Getting a YANG module with name `{name}` and version {version:?}",
+            "[{}] Getting a schema with identifier `{identifier}` and version {version:?}",
             self.peer
         );
         let rpc = RpcOperation::WellKnown(WellKnownOperation::GetSchema {
-            identifier: name.into(),
+            identifier: identifier.into(),
             version: version.map(Into::into),
             format: Some(GetSchemaFormat::Yang),
         });
@@ -621,7 +505,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> NetConfSshClient<T> {
             if let RpcResponse::WellKnown(WellKnownRpcResponse::YangSchema { schema }) =
                 rpc_response
             {
-                return Ok(Arc::from(schema.as_ref()));
+                return Ok(schema);
             } else {
                 unreachable!()
             }
@@ -632,35 +516,32 @@ impl<T: AsyncRead + AsyncWrite + Unpin> NetConfSshClient<T> {
         })
     }
 
-    /// Get the YANG Library of the device.
+    /// Issue a `<get>` RPC ([RFC 6241]) with `filter` and return the content
+    /// of the `<data>` element as raw XML.
     ///
-    /// Caching is used to avoid multiple requests to the device.
-    pub async fn get_yang_library(&mut self) -> Result<Arc<YangLibrary>, NetConfSshClientError> {
-        // Return cached version if any
-        if let Some(lib) = self.yang_library() {
-            return Ok(lib);
-        }
+    /// [RFC 6241]: https://www.rfc-editor.org/rfc/rfc6241
+    pub async fn get(&mut self, filter: Filter) -> Result<Box<str>, NetConfSshClientError> {
         let message_id = self
-            .rpc(RpcOperation::WellKnown(WellKnownOperation::GetYangLibrary))
+            .rpc(RpcOperation::WellKnown(WellKnownOperation::Get { filter }))
             .await?;
         let rpc_reply = self.rpc_reply().await?;
         self.validate_message_id(&message_id, &rpc_reply)?;
-        if let Some(RpcResponse::WellKnown(WellKnownRpcResponse::YangLibrary { .. })) =
+        if let Some(RpcResponse::WellKnown(WellKnownRpcResponse::Data(_))) =
             rpc_reply.reply().responses()
         {
-            // Some logic to unwrap the response without cloning the response
+            // Some logic to unwrap the response without cloning the data
             let reply_content: RpcReplyContent = rpc_reply.into();
             let rpc_response: RpcResponse =
                 Into::<Option<RpcResponse>>::into(reply_content).unwrap();
-            if let RpcResponse::WellKnown(WellKnownRpcResponse::YangLibrary(library)) = rpc_response
-            {
-                return Ok(library);
+            if let RpcResponse::WellKnown(WellKnownRpcResponse::Data(data)) = rpc_response {
+                trace!("[{}] Raw <get> response: `{data}`", self.peer);
+                return Ok(data);
             } else {
                 unreachable!()
             }
         }
         Err(NetConfSshClientError::UnexpectedMessage {
-            expected: "YANG Library".to_string(),
+            expected: "<data>".to_string(),
             actual: NetConfMessage::RpcReply(rpc_reply),
         })
     }
@@ -679,352 +560,6 @@ impl<T: AsyncRead + AsyncWrite + Unpin> NetConfSshClient<T> {
             })
         } else {
             Ok(())
-        }
-    }
-
-    /// Recursively load the dependency graph from a list of seed YANG modules,
-    /// then connect to the Device via NETCONF to load all the dependencies,
-    /// including the imports/include and  modules that deviate or augment any
-    /// of the modules in the dependency graph.
-    ///
-    /// The returned library omits `augmented-by` entries and the
-    /// `ietf-yang-library-augmentedby` module.
-    pub async fn load_from_modules(
-        &mut self,
-        seed: &[&str],
-        checker: &impl BackwardCompatibilityChecker,
-    ) -> Result<(YangLibrary, HashMap<Box<str>, Box<str>>), NetConfSshClientError> {
-        let default_name: Box<str> = "ALL".into();
-
-        let mut builder = ModuleSetBuilder::new(default_name.clone());
-        let mut to_process: VecDeque<ModuleType> = VecDeque::new();
-        let mut visited: HashSet<String> = HashSet::new();
-
-        // Get YANG Library once
-        let yang_lib = self.get_yang_library().await?;
-
-        // Add seed modules to the process queue
-        for name in seed {
-            if let Some(module) = yang_lib.find_module(name) {
-                to_process.push_back(ModuleType::Full(module.clone()));
-            } else if let Some(module) = yang_lib.find_import_module(name) {
-                for module in module {
-                    to_process.push_back(ModuleType::ImportOnly(module.clone()));
-                }
-            } else {
-                Err(NetConfSshClientError::DependencyError(
-                    DependencyError::ModuleNotFound {
-                        module_name: (*name).into(),
-                    },
-                ))?;
-            }
-        }
-
-        // Process modules breadth-first
-        while let Some(module) = to_process.pop_front() {
-            // Skip if already processed
-            if visited.contains(module.name()) {
-                continue;
-            }
-            visited.insert(module.name().to_string());
-
-            // Fetch the YANG schema
-            let schema = self
-                .get_yang_module(module.name(), module.revision())
-                .await?;
-            // Parse dependencies from schema
-            let deps = extract_yang_dependencies(&schema).map_err(|error| {
-                NetConfSshClientError::YangSchemaParsingError {
-                    name: module.name().to_string(),
-                    error,
-                }
-            })?;
-
-            // Add imports
-            for import in &deps.imports {
-                if let Some(dep_module) = yang_lib.find_module(&import.module_name) {
-                    if !visited.contains(dep_module.name()) {
-                        to_process.push_back(ModuleType::Full(dep_module.clone()));
-                    }
-                } else if let Some(dep_modules) = yang_lib.find_import_module(&import.module_name) {
-                    for dep_module in dep_modules {
-                        if !visited.contains(dep_module.name()) {
-                            to_process.push_back(ModuleType::ImportOnly(dep_module.clone()));
-                        }
-                    }
-                } else {
-                    warn!(
-                        peer = %self.peer,
-                        module = module.name(),
-                        import = import.module_name,
-                        import_revision = ?import.revision_date,
-                        "imported module not found in YANG Library, skipping it"
-                    );
-                }
-            }
-
-            // Add includes
-            for include in &deps.includes {
-                if let Some(dep_module) = yang_lib.find_module(&include.submodule_name) {
-                    if !visited.contains(dep_module.name()) {
-                        to_process.push_back(ModuleType::Full(dep_module.clone()));
-                    }
-                } else if let Some(dep_module) = yang_lib.find_submodule(&include.submodule_name) {
-                    if visited.contains(dep_module.name()) {
-                        continue;
-                    }
-                    if matches!(module, ModuleType::Full(_))
-                        || matches!(module, ModuleType::FullSubmodule(_, _))
-                    {
-                        to_process.push_back(ModuleType::FullSubmodule(
-                            module.name().into(),
-                            dep_module.clone(),
-                        ));
-                    } else {
-                        to_process.push_back(ModuleType::ImportOnlySubmodule(
-                            module.name().into(),
-                            dep_module.clone(),
-                        ));
-                    }
-                } else {
-                    warn!(
-                        peer = %self.peer,
-                        module = module.name(),
-                        include = include.submodule_name,
-                        include_revision = ?include.revision_date,
-                        "included submodule not found in YANG Library, skipping it"
-                    );
-                }
-            }
-
-            // Add deviations
-            for deviation_name in module.deviations() {
-                if let Some(dev_module) = yang_lib.find_module(deviation_name)
-                    && !visited.contains(dev_module.name())
-                {
-                    to_process.push_back(ModuleType::Full(dev_module.clone()));
-                }
-            }
-
-            // Add augmentations
-            for augmentation_name in module.augmented_by() {
-                // `YANG_LIBRARY_AUGMENTED_BY_MODULE` describes yang-library
-                // data,  not needed to validate instance data
-                if augmentation_name.as_ref() == YANG_LIBRARY_AUGMENTED_BY_MODULE {
-                    continue;
-                }
-                if let Some(augmented_by) = yang_lib.find_module(augmentation_name)
-                    && !visited.contains(augmented_by.name())
-                {
-                    to_process.push_back(ModuleType::Full(augmented_by.clone()));
-                }
-            }
-            match module {
-                ModuleType::Full(module) => {
-                    // augmented-by is only used above to discover modules,
-                    // but is not needed for libyang context loading:
-                    // dropping it keeps the library loadable regardless of
-                    // libyang's built-in augmentedby revision.
-                    builder
-                        .add_module(
-                            module.without_augmented_by(),
-                            Box::from(schema.as_ref()),
-                            checker,
-                        )
-                        .map_err(NetConfSshClientError::DependencyError)?;
-                }
-                ModuleType::FullSubmodule(module_name, submodule) => {
-                    builder
-                        .add_submodule_for_module(
-                            module_name.as_ref(),
-                            submodule,
-                            Box::from(schema.as_ref()),
-                            checker,
-                        )
-                        .map_err(NetConfSshClientError::DependencyError)?;
-                }
-                ModuleType::ImportOnly(module) => {
-                    builder
-                        .add_import_only_module(module, Box::from(schema.as_ref()), checker)
-                        .map_err(NetConfSshClientError::DependencyError)?;
-                }
-                ModuleType::ImportOnlySubmodule(module_name, submodule) => {
-                    builder
-                        .add_submodule_for_import_only_module(
-                            module_name.as_ref(),
-                            submodule,
-                            Box::from(schema.as_ref()),
-                            checker,
-                        )
-                        .map_err(NetConfSshClientError::DependencyError)?;
-                }
-            }
-        }
-
-        let (yang_lib, schemas) = builder.build_yang_lib();
-        Ok((yang_lib, schemas))
-    }
-
-    pub async fn get_yang_push_filters(&mut self) -> Result<Filters, NetConfSshClientError> {
-        if let Some(filters) = self.yang_push_filters.as_ref() {
-            debug!("[{}] Serving YANG-Push filters from the cache", self.peer);
-            return Ok(filters.clone());
-        }
-        debug!(
-            "[{}] Requesting YANG-Push filters from the device",
-            self.peer
-        );
-        let message_id = self
-            .rpc(RpcOperation::WellKnown(WellKnownOperation::Get {filter: Filter::Subtree(
-                    r#"<filters xmlns="urn:ietf:params:xml:ns:yang:ietf-subscribed-notifications" />"#.into(),
-            )}))
-            .await?;
-        let rpc_reply = self.rpc_reply().await?;
-        self.validate_message_id(&message_id, &rpc_reply)?;
-        if let Some(RpcResponse::WellKnown(WellKnownRpcResponse::Data(data))) =
-            rpc_reply.reply().responses()
-        {
-            trace!("[{}] Raw <get> response for filters: `{data}`", self.peer);
-
-            let mut reader = NsReader::from_str(data);
-            reader.config_mut().trim_text(true);
-            let mut parser = crate::xml_utils::XmlParser::new(reader)?;
-            let filters = Filters::xml_deserialize(&mut parser)?;
-
-            trace!("[{}] Parsed filters: {filters:?}", self.peer);
-            return Ok(filters);
-        }
-        Err(NetConfSshClientError::UnexpectedMessage {
-            expected:
-                r#"<filters xmlns="urn:ietf:params:xml:ns:yang:ietf-subscribed-notifications">"#
-                    .to_string(),
-            actual: NetConfMessage::RpcReply(rpc_reply),
-        })
-    }
-
-    pub async fn get_yang_push_subscription_by_id(
-        &mut self,
-        id: SubscriptionId,
-    ) -> Result<Subscription, NetConfSshClientError> {
-        debug!(
-            "[{}] Requesting YANG-Push subscription by id `{id}`",
-            self.peer
-        );
-        let message_id = self
-            .rpc(RpcOperation::WellKnown(WellKnownOperation::Get {filter: Filter::Subtree(
-                format!(r#"<subscriptions xmlns="urn:ietf:params:xml:ns:yang:ietf-subscribed-notifications">
-                  <subscription>
-                    <id>{id}</id>
-                  </subscription>
-                </subscriptions>"#).into(),
-            )}))
-            .await?;
-        let rpc_reply = self.rpc_reply().await?;
-        self.validate_message_id(&message_id, &rpc_reply)?;
-
-        if let Some(RpcResponse::WellKnown(WellKnownRpcResponse::Data(data))) =
-            rpc_reply.reply().responses()
-        {
-            trace!(
-                "[{}] Raw <get> response for subscription {id}: `{data}`",
-                self.peer
-            );
-            // Parse the response streams if any returned, filters if any
-            // returned and then the subscription details
-            let mut reader = NsReader::from_str(data);
-            reader.config_mut().trim_text(true);
-            let mut parser = crate::xml_utils::XmlParser::new(reader)?;
-            let subscription = if parser.is_tag(Some(SUBSCRIBED_NOTIFICATIONS_NS), "subscriptions")
-            {
-                parser.open(Some(SUBSCRIBED_NOTIFICATIONS_NS), "subscriptions")?;
-                let mut subscription = Subscription::xml_deserialize(&mut parser)?;
-                trace!(
-                    "[{}] Parsed subscription {id} before target-by-reference resolution: {subscription:?}",
-                    self.peer
-                );
-                if let Target::Datastore(datastore_target) = &mut subscription.target
-                    && let DatastoreSelectionFilterObjects::ByReference(name) =
-                        &datastore_target.selection
-                {
-                    let filters = self.get_yang_push_filters().await?;
-                    if let Some(target_filter) = filters.selection_filters.get(name).cloned() {
-                        debug!(
-                            "[{}] Replacing target by reference {name} for subscription {id} to be by value {:?}",
-                            self.peer, target_filter.filter_spec
-                        );
-                        datastore_target.selection =
-                            DatastoreSelectionFilterObjects::WithInSubscription(
-                                target_filter.filter_spec,
-                            );
-                    }
-                }
-                parser.close()?;
-                trace!(
-                    "[{}] Final subscription {id}: target={:?} module_version={:?} yang_library_content_id={:?}",
-                    self.peer,
-                    subscription.target,
-                    subscription.module_version,
-                    subscription.yang_library_content_id
-                );
-                subscription
-            } else {
-                return Err(NetConfSshClientError::ParsingError(
-                    ParsingError::WrongToken {
-                        expecting: "subscriptions".to_string(),
-                        found: parser.peek().clone().into_owned(),
-                    },
-                ));
-            };
-            return Ok(subscription);
-        }
-        Err(NetConfSshClientError::UnexpectedMessage {
-            expected: r#"<subscriptions xmlns="urn:ietf:params:xml:ns:yang:ietf-subscribed-notifications">"#.to_string(),
-            actual: NetConfMessage::RpcReply(rpc_reply),
-        })
-    }
-}
-
-#[derive(Debug, Eq, PartialEq, Clone)]
-enum ModuleType {
-    Full(Module),
-    FullSubmodule(Box<str>, Submodule),
-    ImportOnly(ImportOnlyModule),
-    ImportOnlySubmodule(Box<str>, Submodule),
-}
-impl ModuleType {
-    const fn name(&self) -> &str {
-        match self {
-            ModuleType::Full(module) => module.name(),
-            ModuleType::FullSubmodule(_, submodule) => submodule.name(),
-            ModuleType::ImportOnly(module) => module.name(),
-            ModuleType::ImportOnlySubmodule(_, submodule) => submodule.name(),
-        }
-    }
-
-    fn revision(&self) -> Option<&str> {
-        match self {
-            ModuleType::Full(module) => module.revision(),
-            ModuleType::FullSubmodule(_, submodule) => submodule.revision(),
-            ModuleType::ImportOnly(module) => module.revision(),
-            ModuleType::ImportOnlySubmodule(_, submodule) => submodule.revision(),
-        }
-    }
-
-    const fn deviations(&self) -> &[Box<str>] {
-        match self {
-            ModuleType::Full(module) => module.deviations(),
-            ModuleType::FullSubmodule(_, _) => &[],
-            ModuleType::ImportOnly(_) => &[],
-            ModuleType::ImportOnlySubmodule(_, _) => &[],
-        }
-    }
-
-    const fn augmented_by(&self) -> &[Box<str>] {
-        match self {
-            ModuleType::Full(module) => module.augmented_by(),
-            ModuleType::FullSubmodule(_, _) => &[],
-            ModuleType::ImportOnly(_) => &[],
-            ModuleType::ImportOnlySubmodule(_, _) => &[],
         }
     }
 }

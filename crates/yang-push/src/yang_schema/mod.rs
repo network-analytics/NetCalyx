@@ -17,10 +17,14 @@
 //! YANG schema subsystem.
 //!
 //! This module groups the YANG schema components used by the YANG-Push
-//! pipeline: a store for persisted YANG libraries, fetchers for retrieving
-//! missing libraries from devices, and an actor-based interface for concurrent
-//! access. For details and examples, see the documentation in each submodule.
+//! pipeline: a store for persisted YANG libraries, a builder that works out
+//! from a device which modules a subscription needs, fetchers that connect to
+//! devices to run the builder, a shared cache of YANG module texts, and an
+//! actor-based interface for concurrent access. For details and examples, see
+//! the documentation in each submodule.
 
 pub mod actor;
+pub mod builder;
 pub mod fetcher;
 pub mod store;
+pub mod yang_module_cache;

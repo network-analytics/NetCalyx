@@ -207,15 +207,15 @@
 //! - `extra_fields` with serde(flatten) annotations is used for handling
 //!   additional fields to ensure compatibility with YANG augmentations
 
-use chrono::{DateTime, Utc};
-use netcalyx_netconf_proto::yang_push::filters::{
+use crate::model::yang_push::filters::{
     DatastoreFilterSpec, StreamFilterSpec, StreamSelectionFilterObjects,
 };
-use netcalyx_netconf_proto::yang_push::identities::{Encoding, Transport};
-use netcalyx_netconf_proto::yang_push::subscription::{
+use crate::model::yang_push::identities::{Encoding, Transport};
+use crate::model::yang_push::subscription::{
     DatastoreSelectionFilterObjects, Subscription, UpdateTrigger, YangPushModuleVersion,
 };
-use netcalyx_netconf_proto::yang_push::types::SubscriptionId;
+use crate::model::yang_push::types::SubscriptionId;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use strum_macros::Display;
@@ -570,14 +570,12 @@ pub enum SubscriptionConvertError {
     UnsupportedDatastoreSubtreeFilter(String),
 }
 
-impl TryFrom<netcalyx_netconf_proto::yang_push::subscription::Target> for Target {
+impl TryFrom<crate::model::yang_push::subscription::Target> for Target {
     type Error = SubscriptionConvertError;
 
-    fn try_from(
-        value: netcalyx_netconf_proto::yang_push::subscription::Target,
-    ) -> Result<Self, Self::Error> {
+    fn try_from(value: crate::model::yang_push::subscription::Target) -> Result<Self, Self::Error> {
         let target = match value {
-            netcalyx_netconf_proto::yang_push::subscription::Target::Stream(stream_target) => {
+            crate::model::yang_push::subscription::Target::Stream(stream_target) => {
                 match stream_target.filter {
                     StreamSelectionFilterObjects::ByReference(name) => {
                         return Err(
@@ -604,33 +602,35 @@ impl TryFrom<netcalyx_netconf_proto::yang_push::subscription::Target> for Target
                     },
                 }
             }
-            netcalyx_netconf_proto::yang_push::subscription::Target::Datastore(
-                datastore_target,
-            ) => match datastore_target.selection {
-                DatastoreSelectionFilterObjects::ByReference(name) => {
-                    return Err(
-                        SubscriptionConvertError::UnsupportedDatastoreFilterByReference(
-                            name.into_string(),
-                        ),
-                    );
-                }
-                DatastoreSelectionFilterObjects::WithInSubscription(filter) => match filter {
-                    DatastoreFilterSpec::Subtree(subtree) => {
-                        return Err(SubscriptionConvertError::UnsupportedDatastoreSubtreeFilter(
-                            subtree.subtree.into(),
-                        ));
+            crate::model::yang_push::subscription::Target::Datastore(datastore_target) => {
+                match datastore_target.selection {
+                    DatastoreSelectionFilterObjects::ByReference(name) => {
+                        return Err(
+                            SubscriptionConvertError::UnsupportedDatastoreFilterByReference(
+                                name.into_string(),
+                            ),
+                        );
                     }
-                    DatastoreFilterSpec::Xpath(xpath) => Target {
-                        stream: None,
-                        stream_subtree_filter: None,
-                        stream_xpath_filter: None,
-                        replay_start_time: None,
-                        datastore: Some(datastore_target.datastore.to_string()),
-                        datastore_subtree_filter: None,
-                        datastore_xpath_filter: Some(xpath.path.into_string()),
+                    DatastoreSelectionFilterObjects::WithInSubscription(filter) => match filter {
+                        DatastoreFilterSpec::Subtree(subtree) => {
+                            return Err(
+                                SubscriptionConvertError::UnsupportedDatastoreSubtreeFilter(
+                                    subtree.subtree.into(),
+                                ),
+                            );
+                        }
+                        DatastoreFilterSpec::Xpath(xpath) => Target {
+                            stream: None,
+                            stream_subtree_filter: None,
+                            stream_xpath_filter: None,
+                            replay_start_time: None,
+                            datastore: Some(datastore_target.datastore.to_string()),
+                            datastore_subtree_filter: None,
+                            datastore_xpath_filter: Some(xpath.path.into_string()),
+                        },
                     },
-                },
-            },
+                }
+            }
         };
         Ok(target)
     }
@@ -925,13 +925,11 @@ mod tests {
     use super::*;
     use chrono::{TimeZone, Utc};
 
-    use netcalyx_netconf_proto::yang_push::filters::{
-        DatastoreSubtreeFilter, DatastoreXPathFilter,
-    };
-    use netcalyx_netconf_proto::yang_push::identities::ChangeType;
-    use netcalyx_netconf_proto::yang_push::subscription::DatastoreTarget;
-    use netcalyx_netconf_proto::yang_push::types::CentiSeconds;
-    use netcalyx_netconf_proto::yanglib::DatastoreName;
+    use crate::model::yang_push::filters::{DatastoreSubtreeFilter, DatastoreXPathFilter};
+    use crate::model::yang_push::identities::ChangeType;
+    use crate::model::yang_push::subscription::DatastoreTarget;
+    use crate::model::yang_push::types::CentiSeconds;
+    use crate::model::yanglib::DatastoreName;
     use serde_json;
 
     #[test]
@@ -1480,11 +1478,11 @@ mod tests {
 
     #[test]
     fn test_target_conversion() {
-        let stream_xpath_input = netcalyx_netconf_proto::yang_push::subscription::Target::Stream(
-            netcalyx_netconf_proto::yang_push::subscription::StreamTarget {
+        let stream_xpath_input = crate::model::yang_push::subscription::Target::Stream(
+            crate::model::yang_push::subscription::StreamTarget {
                 stream: "example-stream".into(),
                 filter: StreamSelectionFilterObjects::WithInSubscription(StreamFilterSpec::Xpath(
-                    netcalyx_netconf_proto::yang_push::filters::StreamXPathFilter {
+                    crate::model::yang_push::filters::StreamXPathFilter {
                         namespaces: Box::new([]),
                         path: "/openconfig-platform:components/component/state".into(),
                     },
@@ -1498,12 +1496,12 @@ mod tests {
             None,
             either::Either::Right("/openconfig-platform:components/component/state".into()),
         );
-        let stream_subtree_input = netcalyx_netconf_proto::yang_push::subscription::Target::Stream(
-            netcalyx_netconf_proto::yang_push::subscription::StreamTarget {
+        let stream_subtree_input = crate::model::yang_push::subscription::Target::Stream(
+            crate::model::yang_push::subscription::StreamTarget {
                 stream: "example-stream".into(),
                 filter: StreamSelectionFilterObjects::WithInSubscription(
                     StreamFilterSpec::Subtree(
-                        netcalyx_netconf_proto::yang_push::filters::StreamSubtreeFilter {
+                        crate::model::yang_push::filters::StreamSubtreeFilter {
                             namespaces: Box::new([]),
                             subtree: "<openconfig-platform:components />".into(),
                         },
@@ -1518,7 +1516,7 @@ mod tests {
         );
 
         let datastore_xpath_input =
-            netcalyx_netconf_proto::yang_push::subscription::Target::Datastore(DatastoreTarget {
+            crate::model::yang_push::subscription::Target::Datastore(DatastoreTarget {
                 datastore: DatastoreName::Operational,
                 selection: DatastoreSelectionFilterObjects::WithInSubscription(
                     DatastoreFilterSpec::Xpath(DatastoreXPathFilter {
@@ -1534,7 +1532,7 @@ mod tests {
         );
 
         let datastore_subtree_input =
-            netcalyx_netconf_proto::yang_push::subscription::Target::Datastore(DatastoreTarget {
+            crate::model::yang_push::subscription::Target::Datastore(DatastoreTarget {
                 datastore: DatastoreName::Operational,
                 selection: DatastoreSelectionFilterObjects::WithInSubscription(
                     DatastoreFilterSpec::Subtree(DatastoreSubtreeFilter {
@@ -1567,17 +1565,15 @@ mod tests {
     fn test_subscription_conversion() {
         let input = Subscription {
             id: 3,
-            target: netcalyx_netconf_proto::yang_push::subscription::Target::Datastore(
-                DatastoreTarget {
-                    datastore: DatastoreName::Operational,
-                    selection: DatastoreSelectionFilterObjects::WithInSubscription(
-                        DatastoreFilterSpec::Xpath(DatastoreXPathFilter {
-                            namespaces: Box::new([]),
-                            path: "openconfig-platform:components/component/state".into(),
-                        }),
-                    ),
-                },
-            ),
+            target: crate::model::yang_push::subscription::Target::Datastore(DatastoreTarget {
+                datastore: DatastoreName::Operational,
+                selection: DatastoreSelectionFilterObjects::WithInSubscription(
+                    DatastoreFilterSpec::Xpath(DatastoreXPathFilter {
+                        namespaces: Box::new([]),
+                        path: "openconfig-platform:components/component/state".into(),
+                    }),
+                ),
+            }),
             stop_time: None,
             dscp: Some(0),
             weighting: None,

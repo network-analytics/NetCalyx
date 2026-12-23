@@ -1,10 +1,11 @@
+// Copyright (C) 2026-present The NetCalyx Authors.
 // Copyright (C) 2026-present The NetGauze Authors.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
 //
-//    https://www.apache.org/licenses/LICENSE-2.0
+//    http://www.apache.org/licenses/LICENSE-2.0
 //
 // Unless required by applicable law or agreed to in writing, software
 // distributed under the License is distributed on an "AS IS" BASIS,
@@ -24,8 +25,10 @@
 //! * [`Encoding`] – notification payload encoding (XML, JSON, CBOR).
 //! * [`ChangeType`] – on-change update trigger change kinds.
 
-use crate::xml_utils::{ParsingError, XmlDeserialize, XmlParser, XmlSerialize, XmlWriter};
-use crate::yang_push::SUBSCRIBED_NOTIFICATIONS_NS;
+use crate::model::yang_push::SUBSCRIBED_NOTIFICATIONS_NS;
+use netcalyx_netconf_proto::xml_utils::{
+    ParsingError, XmlDeserialize, XmlParser, XmlSerialize, XmlWriter,
+};
 use quick_xml::events::{BytesText, Event};
 use serde::{Deserialize, Serialize};
 use std::io;

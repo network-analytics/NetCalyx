@@ -16,20 +16,18 @@
 
 //! # UDP-Notif Packet Library
 //!
-//! This crate provides a complete implementation of
-//! [draft-ietf-netconf-udp-notif](https://datatracker.ietf.org/doc/html/draft-ietf-netconf-udp-notif),
-//! supporting both low-level packet manipulation and high-level decoded
-//! notification handling for YANG-Push telemetry.
+//! This crate provides an implementation of the
+//! [draft-ietf-netconf-udp-notif](https://datatracker.ietf.org/doc/html/draft-ietf-netconf-udp-notif)
+//! transport: header, options, segmentation and the payload as raw bytes.
+//! Decoding the payload into YANG-Push notifications is done by the
+//! `netcalyx-yang-push` crate.
 //!
 //! ## Module Overview
 //!
-//! The library is organized into three main layers, each serving a specific
-//! purpose:
-//!
 //! ### [`raw`] - Wire Format Layer
 //!
-//! The foundational layer providing direct access to UDP-Notif packet structure
-//! with unparsed payload bytes. Use this when you need:
+//! Direct access to UDP-Notif packet structure with unparsed payload bytes.
+//! Use this when you need:
 //! - Maximum performance with zero-copy operations
 //! - Custom payload processing
 //! - Protocol-level inspection or manipulation
@@ -37,26 +35,6 @@
 //!
 //! Key types: [`raw::UdpNotifPacket`], [`raw::MediaType`],
 //! [`raw::UdpNotifOption`]
-//!
-//! ### [`decoded`] - Parsed Notification Layer
-//!
-//! Higher-level layer that deserializes JSON/CBOR payloads into structured Rust
-//! types. Use this when you want:
-//! - Type-safe access to notification contents
-//! - Automatic format handling (JSON/CBOR)
-//! - Direct access to subscription metadata
-//!
-//! Key types: [`decoded::UdpNotifPacketDecoded`], [`decoded::UdpNotifPayload`]
-//!
-//! ### [`notification`] - YANG Data Structures
-//!
-//! Domain model layer containing all YANG-Push notification types as defined
-//! in:
-//! - [RFC 8639 - Subscription to YANG Notifications](https://datatracker.ietf.org/doc/html/rfc8639)
-//! - [RFC 8641 - Subscription to YANG Notifications for Datastore Updates](https://datatracker.ietf.org/doc/html/rfc8641)
-//!
-//! Key types: [`notification::NotificationEnvelope`],
-//! [`notification::NotificationVariant`], [`notification::YangPushUpdate`]
 //!
 //! ### Optional Features
 //!
@@ -68,15 +46,11 @@
 //! ## Performance Considerations
 //!
 //! - [`raw::UdpNotifPacket`] uses `Bytes` for zero-copy payload handling
-//! - Payload deserialization is lazy - only performed when converting to
-//!   [`decoded::UdpNotifPacketDecoded`]
-//! - For high-throughput scenarios, consider processing at the `raw` layer and
-//!   only decoding packets that match your subscription interests
+//! - The payload is never deserialized here, so packets can be filtered at the
+//!   `raw` layer before paying for decoding
 
 #[cfg(feature = "codec")]
 pub mod codec;
-pub mod decoded;
-pub mod notification;
 pub mod raw;
 #[cfg(feature = "serde")]
 pub mod wire;

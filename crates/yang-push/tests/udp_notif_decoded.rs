@@ -1,0 +1,135 @@
+// Copyright (C) 2026-present The NetCalyx Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//    http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+// implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Decodes the UDP-Notif packets of the pcap traces into
+//! [`UdpNotifPacketDecoded`] and compares them with the
+//! `*-udp-notif-decoded.json` golden files. The raw packets are checked
+//! against the `*-udp-notif.json` golden files in `netcalyx-udp-notif-pkt`.
+
+use bytes::{Buf, BytesMut};
+use netcalyx_pcap_reader::{PcapIter, TransportProtocol};
+use netcalyx_udp_notif_pkt::codec::UdpPacketCodec;
+use netcalyx_yang_push::model::decoded::UdpNotifPacketDecoded;
+use pcap_parser::LegacyPcapReader;
+use rstest::*;
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use tokio_util::codec::Decoder;
+
+#[rstest]
+fn test_pmacct_udp_notif_decoded(
+    #[files("../../assets/pcaps/pmacct-tests/*/*.pcap")] path: PathBuf,
+) {
+    let overwrite = std::env::var("OVERWRITE")
+        .to_owned()
+        .unwrap_or_default()
+        .eq_ignore_ascii_case("true");
+    test_udp_notif_decoded_pcap(overwrite, path);
+}
+
+#[rstest]
+fn test_pcap_udp_notif_decoded(#[files("../../assets/pcaps/udp-notif/*/*.pcap")] path: PathBuf) {
+    let overwrite = std::env::var("OVERWRITE")
+        .to_owned()
+        .unwrap_or_default()
+        .eq_ignore_ascii_case("true");
+    test_udp_notif_decoded_pcap(overwrite, path);
+}
+
+// Rust is not smart enough to detect this method is used in rstest
+#[allow(dead_code)]
+fn test_udp_notif_decoded_pcap(overwrite: bool, pcap_path: PathBuf) {
+    let err_msg = format!("Couldn't extract parent directory name from path: {pcap_path:?}");
+    let parent = pcap_path.parent().expect(&err_msg);
+    let err_msg = format!("Couldn't extract filename from path: {pcap_path:?}");
+    let filename = pcap_path
+        .file_name()
+        .expect(&err_msg)
+        .to_str()
+        .expect("Couldn't convert filename to string");
+    let mut decoded_json_path = PathBuf::from(parent);
+    decoded_json_path.push(format!(
+        "{}-udp-notif-decoded.json",
+        filename.split(".pcap").next().unwrap()
+    ));
+    let pcap_file = File::open(pcap_path.as_path()).unwrap();
+    let (mut decoded_json_file, mut decoded_lines) = if overwrite {
+        let err_msg = format!("Couldn't create json file: {decoded_json_path:?}.\nDetailed Error");
+        let decoded_json_file = Some(File::create(decoded_json_path.clone()).expect(&err_msg));
+        (decoded_json_file, None)
+    } else {
+        let err_msg = format!(
+            "Couldn't open json file: {decoded_json_path:?} for pcap trace: {:?}.\
+            \nTry running with `OVERWRITE=true` to create new output.\
+            \nDetailed Error",
+            pcap_path.as_path(),
+        );
+        let reader = BufReader::new(File::open(decoded_json_path.clone()).expect(&err_msg));
+        (None, Some(reader.lines()))
+    };
+    let pcap_reader =
+        LegacyPcapReader::new(165536, pcap_file).expect("Couldn't create pcap reader");
+    let iter = PcapIter::new(Box::new(pcap_reader));
+    let mut peers = HashMap::new();
+    for (src_ip, src_port, dst_ip, dst_port, protocol, value) in iter {
+        // The filter for 161 is included because n7-sa1_yang-push.pcap have
+        // some snmp traffic
+        if protocol != TransportProtocol::UDP
+            || ![10003, 10100, 57499].contains(&dst_port)
+            || src_port == 161
+        {
+            continue;
+        }
+        let key = (src_ip, src_port, dst_ip, dst_port);
+        let (codec, buf) = peers
+            .entry(key)
+            .or_insert((UdpPacketCodec::default(), BytesMut::new()));
+        buf.clear();
+        buf.extend_from_slice(&value);
+        while buf.has_remaining() {
+            let decoded = match codec.decode(buf) {
+                Ok(Some(msg)) => UdpNotifPacketDecoded::try_from(&msg)
+                    .map_err(|err| format!("Couldn't decode UDP-Notif message: {err}")),
+                Ok(None) => {
+                    // packet is fragmented, need to read the next PDU first
+                    // before attempting to deserialize it
+                    break;
+                }
+                Err(err) => Err(format!("UDP-Notif codec error: {err}")),
+            };
+            if let Some(file) = decoded_json_file.as_mut() {
+                file.write_all(serde_json::to_string(&decoded).unwrap().as_bytes())
+                    .expect("Couldn't write json message");
+                file.write_all(b"\n")
+                    .expect("Couldn't write json message for the decoded packet");
+            }
+            if let Some(lines) = decoded_lines.as_mut() {
+                let err_msg = format!(
+                    "PCAP PDU is not found in expected output file.\
+                    \nPCAP PDU {decoded:?}.\
+                    \nExpected output file: {decoded_json_path:?}",
+                );
+                let expected = lines.next().expect(&err_msg).expect("Error reading");
+
+                let expected_json: Result<UdpNotifPacketDecoded, String> =
+                    serde_json::from_str(&expected).expect("Failed to parse expected JSON");
+
+                assert_eq!(expected_json, decoded);
+            }
+        }
+    }
+}

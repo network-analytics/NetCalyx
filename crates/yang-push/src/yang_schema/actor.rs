@@ -213,18 +213,18 @@
 //! - **Fetch deduplication**: Prevents N × network_latency for N concurrent
 //!   requests
 
+use crate::model::yang_push::types::SubscriptionId;
 use crate::yang_schema::fetcher::{FetcherResult, YangLibraryFetcher};
 use crate::yang_schema::store::{
     SubscriptionInfo, YangLibraryReference, YangLibraryStore, YangLibraryStoreError,
 };
+use crate::yang_schema::yang_module_cache::YangModuleCache;
 use crate::{
     ContentId, OTL_YANG_PUSH_STORED_CONTENT_ID_KEY, OTL_YANG_PUSH_SUBSCRIPTION_ID_KEY,
     OTL_YANG_PUSH_SUBSCRIPTION_ROUTER_CONTENT_ID_KEY, OTL_YANG_PUSH_SUBSCRIPTION_TARGET_KEY,
 };
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
-use netcalyx_netconf_proto::yang_module_cache::YangModuleCache;
-use netcalyx_netconf_proto::yang_push::types::SubscriptionId;
 use netcalyx_udp_notif_service::SessionInfo;
 use rustc_hash::FxHashMap;
 use std::path::PathBuf;
@@ -1330,11 +1330,11 @@ impl YangSchemaActorHandle {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::model::notification::Target;
+    use crate::model::yang_push::identities::{Encoding, Transport};
+    use crate::model::yang_push::subscription::{UpdateTrigger, YangPushModuleVersion};
     use crate::yang_schema::fetcher::tests::TestYangLibFetcher;
     use futures_util::stream::FuturesOrdered;
-    use netcalyx_netconf_proto::yang_push::identities::{Encoding, Transport};
-    use netcalyx_netconf_proto::yang_push::subscription::{UpdateTrigger, YangPushModuleVersion};
-    use netcalyx_udp_notif_pkt::notification::Target;
     use std::collections::HashMap;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     use std::path::Path;

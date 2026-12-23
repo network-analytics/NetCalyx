@@ -20,15 +20,14 @@
 
 Low-level NETCONF protocol implementation with XML serialization and
 NETCONF-over-SSH client helpers. This crate provides the building blocks for
-NETCONF message handling, YANG library utilities, and schema dependency tools.
+NETCONF message handling. The content of NETCONF messages is treated as opaque
+XML: YANG data models (YANG Library, YANG-Push) live in `netcalyx-yang-push`.
 
 ## Features
 
 - NETCONF message model (`Hello`, `Rpc`, `RpcReply`) with XML (de)serialization
 - NETCONF-over-SSH client configuration and session helpers
 - XML parsing/writing utilities with namespace support
-- YANG library model (RFC 8525) with dependency graph support
-- Optional schema registry integration helpers
 
 ## Modules
 
@@ -36,7 +35,6 @@ NETCONF message handling, YANG library utilities, and schema dependency tools.
 - `client`: SSH client and session helpers
 - `codec`: NETCONF framing over SSH channels
 - `xml_utils`: XML parser/writer traits and helpers
-- `yanglib`: YANG library model and dependency graph utilities
 - `capabilities`: NETCONF capability types
 
 ## Usage
@@ -60,26 +58,31 @@ let mut parser = XmlParser::new(reader)?;
 let hello = Hello::xml_deserialize(&mut parser)?;
 ```
 
-Connect to a NETCONF server and load YANG dependencies:
+Connect to a NETCONF server and get a YANG module:
 
 ```rust,ignore
 use netcalyx_netconf_proto::client::{NetconfSshConnectConfig, SshAuth, SshHandler, connect};
-use netcalyx_netconf_proto::yanglib::PermissiveVersionChecker;
 use std::sync::Arc;
 
 let auth = SshAuth::Password { user, password };
-let config = NetconfSshConnectConfig::new(auth, host, SshHandler::default(), Arc::new(ssh_cfg));
+let config = NetconfSshConnectConfig::new(
+    auth,
+    host,
+    None,
+    None,
+    announce_caps,
+    SshHandler::default(),
+    Arc::new(ssh_cfg),
+);
 let mut client = connect(config).await?;
-let (yang_lib, schemas) = client
-    .load_from_modules(&["ietf-interfaces"], &PermissiveVersionChecker)
-    .await?;
+let schema = client.get_schema("ietf-interfaces", None).await?;
+client.close().await?;
 ```
 
 ## Examples
 
-- `examples/example.rs`: Connect to a device and load YANG modules
-- `examples/fetch_schemas.rs`: Fetch schemas, save to disk, or register with a
-  schema registry
+- `examples/example.rs`: Connect to a device and get a YANG module with
+  `<get-schema>`
 
 Run an example:
 

@@ -94,13 +94,13 @@
 //! ```
 
 use crate::ContentId;
+use crate::model::notification::Target;
+use crate::model::yang_push::identities::{Encoding, Transport};
+use crate::model::yang_push::subscription::{UpdateTrigger, YangPushModuleVersion};
+use crate::model::yang_push::types::SubscriptionId;
+use crate::model::yanglib::{DependencyError, SchemaLoadingError, YangLibrary};
 use chrono::{DateTime, Utc};
 use netcalyx_netconf_proto::xml_utils::{XmlDeserialize, XmlSerialize, XmlWriter};
-use netcalyx_netconf_proto::yang_push::identities::{Encoding, Transport};
-use netcalyx_netconf_proto::yang_push::subscription::{UpdateTrigger, YangPushModuleVersion};
-use netcalyx_netconf_proto::yang_push::types::SubscriptionId;
-use netcalyx_netconf_proto::yanglib::{SchemaLoadingError, YangLibrary};
-use netcalyx_udp_notif_pkt::notification::Target;
 use quick_xml::NsReader;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
@@ -189,6 +189,12 @@ pub enum YangLibraryStoreError {
 
     #[strum(to_string = "invalid subscription target: {0}")]
     InvalidSubscriptionTarget(Box<str>),
+
+    #[strum(to_string = "error parsing YANG module {name}: {error}")]
+    YangSchemaParsingError { name: Box<str>, error: Box<str> },
+
+    #[strum(to_string = "error computing the YANG dependency graph: {0}")]
+    DependencyError(DependencyError),
 }
 
 impl std::error::Error for YangLibraryStoreError {}
@@ -780,7 +786,7 @@ impl YangLibraryReference {
 /// # Example
 ///
 /// ```rust
-/// use netcalyx_udp_notif_pkt::notification::Target;
+/// use netcalyx_yang_push::model::notification::Target;
 /// use netcalyx_yang_push::yang_schema::store::SubscriptionInfo;
 /// use std::net::IpAddr;
 ///
@@ -1234,7 +1240,7 @@ impl YangLibraryStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use netcalyx_netconf_proto::yang_push::types::CentiSeconds;
+    use crate::model::yang_push::types::CentiSeconds;
     use std::net::{IpAddr, Ipv4Addr};
     use tempfile::TempDir;
 

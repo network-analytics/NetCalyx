@@ -18,11 +18,11 @@
 //! `SubscriptionStarted`/`SubscriptionModified` notifications and
 //! normalizing / sanity-checking their datastore xpath targets.
 
+use crate::model::notification::{SubscriptionStartedModified, Target};
+use crate::model::xpath::{strip_xpath_predicates, xpath_diff};
+use crate::model::yang_push::filters::DatastoreXPathFilter;
+use crate::model::yang_push::types::SubscriptionId;
 use crate::yang_schema::store::SubscriptionInfo;
-use netcalyx_netconf_proto::xpath::{strip_xpath_predicates, xpath_diff};
-use netcalyx_netconf_proto::yang_push::filters::DatastoreXPathFilter;
-use netcalyx_netconf_proto::yang_push::types::SubscriptionId;
-use netcalyx_udp_notif_pkt::notification::{SubscriptionStartedModified, Target};
 use std::net::SocketAddr;
 use tracing::{debug, trace, warn};
 use yang5::schema::SchemaPathFormat;

@@ -25,17 +25,23 @@ UDP-Notif packets.
 
 ## What this crate provides
 
-- **Telemetry model** for the IETF telemetry message payload
+- **YANG data models**: YANG-Push (RFC 8639/8641), YANG Library (RFC 8525),
+  UDP-Notif notification payloads and the IETF telemetry message
 - **YANG library store** with disk persistence and subscription indexing
-- **NETCONF/SSH fetcher** for retrieving YANG libraries and schemas
+- **Schema builder** that resolves the modules a subscription needs from a
+  device and walks their dependencies
+- **NETCONF/SSH fetcher** that connects to devices to run the builder
 - **Validation actor** that validates incoming YANG-Push notifications using
   stored schemas
 - **OpenTelemetry metrics** for the YANG schema actor and validation behavior
 
 ## Module overview
 
-- `model`: Telemetry message data structures (serde-friendly)
-- `yang_schema`: YANG library store, fetchers, and actor-based access
+- `model`: YANG data models: `yang_push`, `yanglib`, `yangparser`, `xpath`,
+  `notification`, `decoded` (UDP-Notif packets with a decoded payload) and
+  `telemetry`
+- `yang_schema`: YANG library store, schema builder, fetchers, shared YANG
+  module cache, and actor-based access
 - `validation`: Actor that validates UDP-Notif YANG-Push packets
 
 ## Quick start (actor pipeline)
@@ -65,12 +71,28 @@ subscription metadata. It persists to disk with the following layout:
 Use `yang_schema::store::YangLibraryStore` for direct access or
 `yang_schema::actor::YangSchemaActorHandle` for concurrent access and fetch deduplication.
 
+## Schema builder
+
+`yang_schema::builder::YangSchemaBuilder` works out which modules a
+subscription needs (from its `module-version`, or from its filter against the
+device YANG Library), then fetches them and their dependencies. It talks to the
+device only through the `yang_schema::builder::NetconfOps` trait (`get`,
+`get_schema`, `capabilities`), implemented for the `netcalyx-netconf-proto`
+SSH client.
+
 ## NETCONF fetcher
 
-`yang_schema::fetcher::NetconfYangLibraryFetcher` retrieves YANG libraries and schema
-modules from devices over NETCONF/SSH. It implements the
-`yang_schema::fetcher::YangLibraryFetcher` trait and is used by the YANG schema actor on
-store misses.
+`yang_schema::fetcher::NetconfYangLibraryFetcher` connects to devices over
+NETCONF/SSH and runs the schema builder. It implements the
+`yang_schema::fetcher::YangLibraryFetcher` trait and is used by the YANG schema
+actor on store misses.
+
+## Examples
+
+- `examples/fetch_schemas.rs`: Fetch a device YANG Library and the schemas of
+  some modules, save them to disk, extend an existing YANG Library
+- `examples/udp-notif-print-decoded.rs`, `examples/udp-notif-actor-decoded.rs`:
+  Receive UDP-Notif packets and print them with the payload decoded
 
 ## Validation actor
 

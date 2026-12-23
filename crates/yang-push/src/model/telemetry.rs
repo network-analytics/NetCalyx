@@ -46,11 +46,11 @@
 //!   information.
 use chrono::{DateTime, Utc};
 
+use crate::model::notification::Target;
+use crate::model::yang_push::identities::{ChangeType, Encoding, Transport};
+use crate::model::yang_push::subscription::YangPushModuleVersion;
+use crate::model::yang_push::types::{CentiSeconds, SubscriptionId};
 use crate::yang_schema::store::SubscriptionInfo;
-use netcalyx_netconf_proto::yang_push::identities::{ChangeType, Encoding, Transport};
-use netcalyx_netconf_proto::yang_push::subscription::YangPushModuleVersion;
-use netcalyx_netconf_proto::yang_push::types::{CentiSeconds, SubscriptionId};
-use netcalyx_udp_notif_pkt::notification::Target;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::net::IpAddr;
@@ -651,17 +651,17 @@ pub enum UpdateTrigger {
     },
 }
 
-impl From<netcalyx_netconf_proto::yang_push::subscription::UpdateTrigger> for UpdateTrigger {
-    fn from(trigger: netcalyx_netconf_proto::yang_push::subscription::UpdateTrigger) -> Self {
+impl From<crate::model::yang_push::subscription::UpdateTrigger> for UpdateTrigger {
+    fn from(trigger: crate::model::yang_push::subscription::UpdateTrigger) -> Self {
         match trigger {
-            netcalyx_netconf_proto::yang_push::subscription::UpdateTrigger::Periodic {
+            crate::model::yang_push::subscription::UpdateTrigger::Periodic {
                 period,
                 anchor_time,
             } => UpdateTrigger::Periodic {
                 period,
                 anchor_time,
             },
-            netcalyx_netconf_proto::yang_push::subscription::UpdateTrigger::OnChange {
+            crate::model::yang_push::subscription::UpdateTrigger::OnChange {
                 dampening_period,
                 sync_on_start,
                 excluded_change,

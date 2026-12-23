@@ -21,7 +21,6 @@
 
 use crate::common::*;
 use crate::fake_device::{SshFakeDevice, test_key};
-use netcalyx_netconf_proto::yang_module_cache::YangModuleCache;
 use netcalyx_udp_notif_service::SessionInfo;
 use netcalyx_yang_push::ContentId;
 use netcalyx_yang_push::yang_schema::actor::{
@@ -30,6 +29,7 @@ use netcalyx_yang_push::yang_schema::actor::{
 };
 use netcalyx_yang_push::yang_schema::fetcher::{NetconfYangLibraryFetcher, RetryConfig};
 use netcalyx_yang_push::yang_schema::store::YangLibraryReference;
+use netcalyx_yang_push::yang_schema::yang_module_cache::YangModuleCache;
 use std::net::IpAddr;
 use std::path::Path;
 use std::sync::Arc;
@@ -39,9 +39,11 @@ use tokio::task::JoinHandle;
 
 // Data crossing the lookup boundary: the subscription a lookup is keyed by,
 // its parts, and the answer.
-pub use netcalyx_netconf_proto::yang_push::identities::{Encoding, Transport};
-pub use netcalyx_netconf_proto::yang_push::subscription::{UpdateTrigger, YangPushModuleVersion};
-pub use netcalyx_netconf_proto::yang_push::types::CentiSeconds;
+pub use netcalyx_yang_push::model::yang_push::identities::{Encoding, Transport};
+pub use netcalyx_yang_push::model::yang_push::subscription::{
+    UpdateTrigger, YangPushModuleVersion,
+};
+pub use netcalyx_yang_push::model::yang_push::types::CentiSeconds;
 pub use netcalyx_yang_push::yang_schema::actor::YangSchemaResponse;
 pub use netcalyx_yang_push::yang_schema::store::SubscriptionInfo;
 
