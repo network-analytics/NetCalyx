@@ -3056,6 +3056,8 @@ pub(crate) fn generate_ie_deser_main(
 
         impl<'a> netcalyx_parse_utils::ReadablePduWithTwoInputs<'a, &IE, u16, LocatedFieldParsingError<'a>>
         for Field {
+            // One large match over every IE, exceeds clippy's unoptimized stack-frame threshold.
+            #[allow(clippy::large_unopt_stack_frames)]
             #[inline]
             fn from_wire(
                 buf: netcalyx_parse_utils::Span<'a>,
