@@ -37,7 +37,7 @@
 # from source through cmake, which does not cross-compile without a sysroot
 # for the target.
 
-FROM rust:1.99.1-trixie@sha256:8a4e90c7946b74626488b1446f712c0fe0ed1a596cbd3d871684bc9c5433ae07 AS base
+FROM rust:1.100.1-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f AS base
 WORKDIR /src
 # cmake builds librdkafka and the bundled libyang, which links against pcre2.
 RUN apt-get update \
@@ -58,7 +58,7 @@ COPY . .
 RUN cargo build --release --locked --package netcalyx-collector \
  && strip target/release/netcalyx-collector
 
-FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS runtime
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS runtime
 LABEL org.opencontainers.image.title="netcalyx-collector" \
       org.opencontainers.image.description="NetCalyx network telemetry collector" \
       org.opencontainers.image.source="https://github.com/network-analytics/NetCalyx" \
